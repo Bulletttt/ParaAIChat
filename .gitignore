@@ -1,0 +1,46 @@
+# Build & binary outputs
+*.dll
+*.dll.*
+*.pdb
+*.nupkg
+*.exe
+!data-template/FilePicker.exe
+*.zip
+build.log
+build_out.txt
+*.log
+
+# Local backups & working folders
+*.bak
+*.bak-*
+save-backup-*/
+存档备份-*/
+dist/
+review/
+qrcheck/
+zh_mod/
+fonts/
+iconsrc/
+picker/
+tools/
+game_dir.txt
+
+# Personal / scratch / dev helper scripts & notes
+*.png
+*.jpg
+*.jpeg
+*.csv
+*.html
+*.py
+*.mjs
+!data-template/icons/*.png
+!data-template/icons/LICENSE-Lucide.txt
+PROGRESS.md
+交接-*.md
+截图清理清单-*.txt
+验收-*
+登录网易云.bat
+卸载.bat
+更新.bat
+build.bat
+build_picker.bat
