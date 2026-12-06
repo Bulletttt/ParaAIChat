@@ -1930,7 +1930,7 @@ namespace ParaAIChat
         private static void AddPart(List<string> parts, string seg)
         {
             if (seg.Length == 0) return;
-            if (parts.Count > 0 && seg.Length <= 4 && !IsPurePuncBubble(seg) && !IsBracketCmd(parts[parts.Count - 1]))
+            if (parts.Count > 0 && seg.Length <= 4 && !IsPurePuncBubble(seg) && !IsPurePuncBubble(parts[parts.Count - 1]) && !IsBracketCmd(parts[parts.Count - 1]))
             {
                 int last = parts.Count - 1;
                 parts[last] = JoinWithPause(parts[last], seg);
