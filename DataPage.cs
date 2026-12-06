@@ -106,15 +106,39 @@ namespace ParaAIChat
 
         // ================= 聊天记录 =================
         // 未绑定市民（OC 模式）沿用原 <FileKey>.json 零迁移丢失；
-        // 绑定市民后按「当前扮演的市民 × 对方市民」彻底隔离（b_<selfKey>_<targetKey>.json），绝不把未绑定 OC 或其他市民的历史记录混进当前市民视角！
+        // 绑定市民后按「两人规范对（字典序 k0 <= k1）」共用同一份 b_<k0>_<k1>.json，
+        // 切换为另一方视角时自动左右镜像翻转（mine = !mine），实现真微信双方私聊互通且绝不串到其他无关市民！
+        private bool ChatIsMirrored(AssetCharacter c)
+        {
+            if (c == null || !HasBoundSelf || string.IsNullOrEmpty(meBoundKey)) return false;
+            return string.CompareOrdinal(meBoundKey, FileKeyOf(c)) > 0;
+        }
+
         private string ChatPath(AssetCharacter c)
         {
             if (HasBoundSelf && !string.IsNullOrEmpty(meBoundKey))
-                return Path.Combine(ChatDir, "b_" + meBoundKey + "_" + FileKeyOf(c) + ".json");
+            {
+                string tk = FileKeyOf(c);
+                bool flip = string.CompareOrdinal(meBoundKey, tk) > 0;
+                string k0 = flip ? tk : meBoundKey;
+                string k1 = flip ? meBoundKey : tk;
+                return Path.Combine(ChatDir, "b_" + k0 + "_" + k1 + ".json");
+            }
             return Path.Combine(ChatDir, FileKeyOf(c) + ".json");
         }
 
-        // 绑定市民后，私聊长期记忆 / 向量召回同样按「当前扮演的市民 × 对方市民」隔离，绝不把未绑定 OC 或其他市民的记忆混进当前市民视角
+        // 旧版单向反向文件路径（仅迁移兼容：若旧版曾按 b_<k1>_<k0>.json 写过，读时自动捞回并镜像）
+        private string ChatReverseBoundPath(AssetCharacter c)
+        {
+            if (c == null || !HasBoundSelf || string.IsNullOrEmpty(meBoundKey)) return null;
+            string tk = FileKeyOf(c);
+            bool flip = string.CompareOrdinal(meBoundKey, tk) > 0;
+            string k0 = flip ? tk : meBoundKey;
+            string k1 = flip ? meBoundKey : tk;
+            return Path.Combine(ChatDir, "b_" + k1 + "_" + k0 + ".json");
+        }
+
+        // 绑定市民后，私聊长期记忆 / 向量召回仍按「当前扮演的市民 × 对方市民」隔离（每人保留各自对对方的主观记忆）
         private string MemScopeKeyOf(AssetCharacter c)
         {
             if (c == null) return "";
@@ -125,15 +149,44 @@ namespace ParaAIChat
         }
 
         // GUID 是游戏里的资产 ID，重启 / 换存档后不一定认得回来。
-        // 每次写入都顺手存一份按名字的镜像；GUID 对不上时按名字把旧记录捞回来，
-        // 这样"退出游戏聊天记录就没了"不会再发生。占位名不算数，避免把无关角色串档。
+        // 每次写入都顺手存一份按名字的规范镜像；GUID 对不上时按名字把旧记录捞回来。
         private string ChatNamePath(AssetCharacter c)
         {
             string n = NameOf(c);
             if (IsPlaceholderName(n)) return null;
             if (HasBoundSelf && !string.IsNullOrEmpty(meBoundName))
-                return Path.Combine(ChatDir, "bn_" + SafeName(meBoundName) + "_" + SafeName(n) + ".json");
+            {
+                bool flip = ChatIsMirrored(c);
+                string n0 = flip ? SafeName(n) : SafeName(meBoundName);
+                string n1 = flip ? SafeName(meBoundName) : SafeName(n);
+                return Path.Combine(ChatDir, "bn_" + n0 + "_" + n1 + ".json");
+            }
             return Path.Combine(ChatDir, "n_" + SafeName(n) + ".json");
+        }
+
+        // 统一解析可读的聊天记录文件及是否需要镜像翻转 mine
+        private string ResolveChatReadPath(AssetCharacter c, out bool flipMine)
+        {
+            flipMine = false;
+            if (c == null) return null;
+            if (HasBoundSelf && !string.IsNullOrEmpty(meBoundKey))
+            {
+                bool canonFlip = ChatIsMirrored(c);
+                string p = ChatPath(c);
+                if (File.Exists(p)) { flipMine = canonFlip; return p; }
+                string rev = ChatReverseBoundPath(c);
+                if (rev != null && File.Exists(rev)) { flipMine = !canonFlip; return rev; }
+                string np = ChatNamePath(c);
+                if (np != null && File.Exists(np)) { flipMine = canonFlip; return np; }
+                return null;
+            }
+            string p0 = ChatPath(c);
+            if (File.Exists(p0)) return p0;
+            string np0 = ChatNamePath(c);
+            if (np0 != null && File.Exists(np0)) return np0;
+            string leg = LegacyPathOf(ChatDir, ".json", c);
+            if (leg != null && File.Exists(leg)) return leg;
+            return null;
         }
 
         private void LoadChat(AssetCharacter c)
@@ -143,25 +196,16 @@ namespace ParaAIChat
             string p = null;
             try
             {
-                p = ChatPath(c);
-                if (!File.Exists(p))
-                {
-                    string np = ChatNamePath(c);
-                    if (np != null && File.Exists(np)) p = np;
-                    else if (!HasBoundSelf)
-                    {
-                        string leg = LegacyPathOf(ChatDir, ".json", c);
-                        if (leg == null || !File.Exists(leg)) return;
-                        p = leg;
-                    }
-                    else return;
-                }
+                bool flip;
+                p = ResolveChatReadPath(c, out flip);
+                if (string.IsNullOrEmpty(p) || !File.Exists(p)) return;
                 JArray arr = JArray.Parse(File.ReadAllText(p, Encoding.UTF8));
                 for (int i = 0; i < arr.Count; i++)
                 {
                     JToken tok = arr[i];
                     ChatMsg m = new ChatMsg();
-                    m.mine = tok["mine"] != null && (bool)tok["mine"];
+                    bool rawMine = tok["mine"] != null && (bool)tok["mine"];
+                    m.mine = flip ? !rawMine : rawMine;
                     m.text = (tok["text"] == null) ? "" : (string)tok["text"];
                     if (m.text.Length > 0) chat.Add(m);
                 }
@@ -210,11 +254,12 @@ namespace ParaAIChat
             if (chatWith == null) return;
             try
             {
+                bool flip = ChatIsMirrored(chatWith);
                 JArray arr = new JArray();
                 for (int i = 0; i < chat.Count; i++)
                 {
                     JObject o = new JObject();
-                    o["mine"] = chat[i].mine;
+                    o["mine"] = flip ? !chat[i].mine : chat[i].mine;
                     o["text"] = chat[i].text;
                     arr.Add(o);
                 }
@@ -222,6 +267,10 @@ namespace ParaAIChat
                 WriteJsonAtomic(ChatPath(chatWith), body);
                 string np = ChatNamePath(chatWith);
                 if (np != null) WriteJsonAtomic(np, body);
+                // 若存在旧版反向重复文件，落盘到规范对后顺手清理以免双份分叉
+                string rev = ChatReverseBoundPath(chatWith);
+                if (rev != null && rev != ChatPath(chatWith) && File.Exists(rev))
+                    try { File.Delete(rev); } catch { }
             }
             catch (Exception e)
             {
@@ -229,36 +278,40 @@ namespace ParaAIChat
             }
         }
 
-        // 请求还在飞的时候用户切换了角色：回复要落到当初那个人的文件里，
+        // 请求还在飞的时候用户切换了角色：回复要落到当初那个人的规范文件里，
         // 不能追加到当前聊天列表（否则会写进另一个人的记录）。
         private void AppendChatFile(AssetCharacter c, ChatMsg m)
         {
             if (c == null || m == null) return;
             try
             {
-                string p = ChatPath(c);
+                bool canonFlip = ChatIsMirrored(c);
+                bool readFlip;
+                string src = ResolveChatReadPath(c, out readFlip);
                 JArray arr = new JArray();
-                string src = p;
-                if (!File.Exists(src))
+                if (!string.IsNullOrEmpty(src) && File.Exists(src))
                 {
-                    string np = ChatNamePath(c);
-                    if (np != null && File.Exists(np)) src = np;
-                    else
+                    try
                     {
-                        string leg = LegacyPathOf(ChatDir, ".json", c);
-                        if (leg != null && File.Exists(leg)) src = leg;
+                        JArray rawArr = JArray.Parse(File.ReadAllText(src, Encoding.UTF8));
+                        bool needFlipExisting = (readFlip != canonFlip);
+                        for (int i = 0; i < rawArr.Count; i++)
+                        {
+                            JObject item = new JObject();
+                            bool rm = rawArr[i]["mine"] != null && (bool)rawArr[i]["mine"];
+                            item["mine"] = needFlipExisting ? !rm : rm;
+                            item["text"] = rawArr[i]["text"] == null ? "" : (string)rawArr[i]["text"];
+                            arr.Add(item);
+                        }
                     }
-                }
-                if (File.Exists(src))
-                {
-                    try { arr = JArray.Parse(File.ReadAllText(src, Encoding.UTF8)); } catch { arr = new JArray(); }
+                    catch { arr = new JArray(); }
                 }
                 JObject o = new JObject();
-                o["mine"] = m.mine;
+                o["mine"] = canonFlip ? !m.mine : m.mine;
                 o["text"] = m.text;
                 arr.Add(o);
                 string body = arr.ToString();
-                WriteJsonAtomic(p, body);
+                WriteJsonAtomic(ChatPath(c), body);
                 string np2 = ChatNamePath(c);
                 if (np2 != null) WriteJsonAtomic(np2, body);
             }
@@ -276,10 +329,15 @@ namespace ParaAIChat
             {
                 string p = ChatPath(c);
                 if (File.Exists(p)) File.Delete(p);
+                string rev = ChatReverseBoundPath(c);
+                if (rev != null && File.Exists(rev)) File.Delete(rev);
                 string np = ChatNamePath(c);
                 if (np != null && File.Exists(np)) File.Delete(np);
-                string leg = LegacyPathOf(ChatDir, ".json", c);
-                if (leg != null && File.Exists(leg)) File.Delete(leg);
+                if (!HasBoundSelf)
+                {
+                    string leg = LegacyPathOf(ChatDir, ".json", c);
+                    if (leg != null && File.Exists(leg)) File.Delete(leg);
+                }
             }
             catch { }
         }

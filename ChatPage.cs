@@ -1901,21 +1901,36 @@ namespace ParaAIChat
             return (s.StartsWith("[") || s.StartsWith("【")) && (s.EndsWith("]") || s.EndsWith("】"));
         }
 
+        private static bool IsPurePuncBubble(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (ch != '…' && ch != '.' && ch != '？' && ch != '?' && ch != '！' && ch != '!' && ch != '。' && ch != '~' && ch != '～' && ch != ' ')
+                    return false;
+            }
+            return true;
+        }
+
         private static string JoinWithPause(string a, string b)
         {
             if (string.IsNullOrEmpty(a)) return b;
             if (string.IsNullOrEmpty(b)) return a;
             char last = a[a.Length - 1];
+            char firstB = b[0];
             bool hasPunc = (last == '，' || last == '。' || last == '！' || last == '？' || last == '…'
                          || last == ',' || last == '.' || last == '!' || last == '?' || last == '；' || last == '：');
-            return hasPunc ? (a + b) : (a + "，" + b);
+            bool bStartsPunc = (firstB == '…' || firstB == '.' || firstB == '，' || firstB == '。' || firstB == '！'
+                             || firstB == '？' || firstB == '!' || firstB == '?' || firstB == '~' || firstB == '～');
+            return (hasPunc || bStartsPunc) ? (a + b) : (a + "，" + b);
         }
 
-        // 太短的碎片并到上一条时，前段没标点自动补逗号，避免粘成“不能恶心死了”这种喘不上气的长串
+        // 太短的碎片并到上一条时，前段没标点自动补逗号；但单独的「……」「？」「！？」保留独立气泡，绝不硬塞成「我还在练琴呢，……」
         private static void AddPart(List<string> parts, string seg)
         {
             if (seg.Length == 0) return;
-            if (parts.Count > 0 && seg.Length <= 4 && !IsBracketCmd(parts[parts.Count - 1]))
+            if (parts.Count > 0 && seg.Length <= 4 && !IsPurePuncBubble(seg) && !IsBracketCmd(parts[parts.Count - 1]))
             {
                 int last = parts.Count - 1;
                 parts[last] = JoinWithPause(parts[last], seg);

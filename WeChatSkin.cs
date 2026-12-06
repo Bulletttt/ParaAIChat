@@ -623,17 +623,8 @@ namespace ParaAIChat
                 string sig = "";
                 try
                 {
-                    string cand = ChatPath(c);
-                    if (!File.Exists(cand) && !HasBoundSelf)
-                    {
-                        string leg = LegacyPathOf(ChatDir, ".json", c);
-                        cand = (leg != null && File.Exists(leg)) ? leg : null;
-                    }
-                    else if (!File.Exists(cand))
-                    {
-                        string np = ChatNamePath(c);
-                        cand = (np != null && File.Exists(np)) ? np : null;
-                    }
+                    bool dummyFlip;
+                    string cand = ResolveChatReadPath(c, out dummyFlip);
                     p = cand;
                     if (p != null)
                     {

@@ -325,18 +325,15 @@ namespace ParaAIChat
             List<ChatMsg> list = new List<ChatMsg>();
             try
             {
-                string p = ChatPath(c);
-                if (!File.Exists(p))
-                {
-                    string leg = LegacyPathOf(ChatDir, ".json", c);
-                    if (leg != null && File.Exists(leg)) p = leg;
-                }
-                if (!File.Exists(p)) return list;
+                bool flip;
+                string p = ResolveChatReadPath(c, out flip);
+                if (string.IsNullOrEmpty(p) || !File.Exists(p)) return list;
                 JArray arr = JArray.Parse(File.ReadAllText(p, Encoding.UTF8));
                 for (int i = 0; i < arr.Count; i++)
                 {
                     ChatMsg m = new ChatMsg();
-                    m.mine = arr[i]["mine"] != null && (bool)arr[i]["mine"];
+                    bool rawMine = arr[i]["mine"] != null && (bool)arr[i]["mine"];
+                    m.mine = flip ? !rawMine : rawMine;
                     m.text = arr[i]["text"] == null ? "" : (string)arr[i]["text"];
                     if (!string.IsNullOrEmpty(m.text)) list.Add(m);
                 }
@@ -349,6 +346,7 @@ namespace ParaAIChat
         {
             try
             {
+                bool flip = ChatIsMirrored(c);
                 List<ChatMsg> list = LoadChatListFor(c);
                 for (int i = 0; i < lines.Count; i++)
                 {
@@ -362,11 +360,13 @@ namespace ParaAIChat
                 for (int i = 0; i < list.Count; i++)
                 {
                     JObject o = new JObject();
-                    o["mine"] = list[i].mine;
+                    o["mine"] = flip ? !list[i].mine : list[i].mine;
                     o["text"] = list[i].text;
                     arr.Add(o);
                 }
                 WriteJsonAtomic(ChatPath(c), arr.ToString());
+                string np = ChatNamePath(c);
+                if (np != null) WriteJsonAtomic(np, arr.ToString());
             }
             catch (Exception e) { Logger.LogWarning("[PROACTIVE] append disk fail: " + e.Message); }
         }
