@@ -1117,13 +1117,15 @@ namespace ParaAIChat
             catch { return null; }
         }
 
-        // 绑定市民切换或解绑时立刻刷新私聊记录缓存与会话预览，确保各市民/未绑定 OC 视角聊天记录彻底隔离
+        // 绑定市民切换或解绑时立刻刷新关系网、私聊记录缓存与会话预览，确保各市民/未绑定 OC 视角通讯录与记录彻底隔离
         private void OnBoundSelfChanged()
         {
             wxConv.Clear();
             wxConvNext = 0f;
             memKeyLoaded = "";
             vecLastBlock = "";
+            Refresh();
+            nextRefresh = Time.unscaledTime + 5f;
             if (chatWith != null)
             {
                 if (IsBoundSelf(chatWith))

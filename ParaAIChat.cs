@@ -975,9 +975,8 @@ namespace ParaAIChat
             SetGameKeyboard(!open);
 
             // 输入框聚焦时游戏键盘会被 InputGuard 关掉，Unity 的输入随之失声 ——
-            // 所以 F7 / F8 / Esc 三个"逃生键"都用 Win32 兜一层，保证任何时候都能退出。
+            // F7 / Esc 用 Win32 兜一层，保证任何时候都能退出（不再占用 F8）
             bool kHot = IgRawKeyDown(HotkeyVk());   // 面板开着时 Unity 读不到键，只能问 Win32
-            bool kF8 = IgRawKeyDown(0x77);    // VK_F8
             bool kEsc = IgRawKeyDown(0x1B);   // VK_ESCAPE
 
             // 物理 Ctrl：游戏键盘被禁用时 Input.GetKey 读不到，一并问 Win32
@@ -1004,11 +1003,6 @@ namespace ParaAIChat
             }
             if (hotNow && nowT < hotLock) hotNow = false;
             if (hotNow) hotLock = nowT + 0.25f;
-
-            // F8 游戏自己也用（会隐藏鼠标），所以这里必须带 Ctrl 才算我们的慢放
-            bool f8Now = ctrlRaw && (Input.GetKeyDown(KeyCode.F8) || kF8);
-            if (f8Now && nowT < f8Lock) f8Now = false;
-            if (f8Now) f8Lock = nowT + 0.25f;
 
             // F9 / F10：自查用。F9 依次跳到几个改过的页面，F10 把当前画面截到
             // ParaAIChat.data\_shot_*.png —— 改完 UI 不用等人截图，自己看一眼。
@@ -1122,15 +1116,6 @@ namespace ParaAIChat
 
             if (Input.GetKey(KeyCode.LeftControl) && Input.GetKeyDown(KeyCode.P)) CallTakePhoto();
 
-            // F8：动画慢放 4.5 倍，用来观察过渡曲线（不改变正常速度下的观感）
-            if (f8Now)
-            {
-                // 三档循环：正常 → 4.5 倍慢 → 20 倍慢 → 正常（20 倍用来逐帧看清曲线）
-                motionScale = Mathf.Approximately(motionScale, 1f) ? 0.22f
-                    : (motionScale > 0.1f ? 0.05f : 1f);
-                Logger.LogInfo("[AICHAT] motion scale = " + motionScale.ToString("F2"));
-            }
-
             // 音乐播放跟页面无关：以前 MuTick 只在「画音乐页」时调用，
             // 待在别的 App 里就检测不到播完，必须切回音乐界面才会缓冲下一首。
             MuTick();
@@ -1168,22 +1153,28 @@ namespace ParaAIChat
                 members.Clear();
                 HashSet<ulong> added = new HashSet<ulong>();
                 List<AssetCharacter> all = CharacterManager.Instance.Characters;
-                if (all != null)
+                AssetCharacter selfC = HasBoundSelf ? GetBoundSelfChar() : null;
+                if (selfC != null)
                 {
-                    for (int i = 0; i < all.Count; i++)
+                    // 绑定市民模式：严格按「当前绑定市民的同家庭成员 + 当前绑定市民自己的真实关系网」隔离，绝不混入别的家庭或别的市民的朋友！
+                    ulong selfHhGuid = (selfC.Household != null) ? selfC.Household.GUID : 0UL;
+                    if (all != null && selfHhGuid != 0UL)
                     {
-                        AssetCharacter c = all[i];
-                        if (c == null || !c.IsInHousehold) continue;
-                        if (c.GUID != 0) added.Add(c.GUID);
-                        members.Add(c);
-                        if (members.Count >= 20) break;
+                        for (int i = 0; i < all.Count; i++)
+                        {
+                            AssetCharacter c = all[i];
+                            if (c == null || c.Household == null || c.Household.GUID != selfHhGuid) continue;
+                            if (c.GUID != 0) added.Add(c.GUID);
+                            members.Add(c);
+                            if (members.Count >= 20) break;
+                        }
                     }
-                }
-                // 若开启了「映射游戏内市民」，把该市民的关系网（认识的全城熟人/朋友/恋人等）也自动拉进微信通讯录
-                if (HasBoundSelf)
-                {
-                    AssetCharacter selfC = GetBoundSelfChar();
-                    if (selfC != null && selfC.Data != null && selfC.Data.Relationships != null)
+                    else if (selfC.GUID != 0 && !added.Contains(selfC.GUID))
+                    {
+                        added.Add(selfC.GUID);
+                        members.Add(selfC);
+                    }
+                    if (selfC.Data != null && selfC.Data.Relationships != null)
                     {
                         for (int i = 0; i < selfC.Data.Relationships.Count && members.Count < 45; i++)
                         {
@@ -1195,6 +1186,18 @@ namespace ParaAIChat
                             added.Add(otherGuid);
                             members.Add(other);
                         }
+                    }
+                }
+                else if (all != null)
+                {
+                    // 未绑定市民（OC 模式）：显示当前玩家家庭成员
+                    for (int i = 0; i < all.Count; i++)
+                    {
+                        AssetCharacter c = all[i];
+                        if (c == null || !c.IsInHousehold) continue;
+                        if (c.GUID != 0) added.Add(c.GUID);
+                        members.Add(c);
+                        if (members.Count >= 20) break;
                     }
                 }
                 Logger.LogInfo("[AICHAT] refresh members=" + members.Count
