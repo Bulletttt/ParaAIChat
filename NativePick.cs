@@ -59,13 +59,16 @@ namespace ParaAIChat
 
                 string start = BrowPath(2);   // 图片文件夹起步，可在对话框里随便跳
                 if (string.IsNullOrEmpty(start) || !Directory.Exists(start)) start = DataRoot;
-                string title = (kind == 7 || kind == 8) ? "选择要发送的图片"
+                string title = kind == 9 ? "选择角色参考音色音频（2~30秒，≤15MB）"
+                             : (kind == 7 || kind == 8) ? "选择要发送的图片"
                              : kind == 6 ? "导入酒馆世界书 JSON"
                              : kind == 5 ? "选择朋友圈配图"
                              : kind == 3 ? "选择头像图片"
                              : kind == 4 ? "选择朋友圈封面"
                              : (kind == 2 ? "选择音乐背景图片" : "选择手机背景图片");
-                string filter = kind == 6
+                string filter = kind == 9
+                    ? "参考音频文件|*.mp3;*.wav;*.ogg;*.m4a|所有文件|*.*"
+                    : kind == 6
                     ? "酒馆世界书 JSON|*.json|所有文件|*.*"
                     : "图片/动图文件|*.png;*.jpg;*.jpeg;*.bmp;*.gif|所有文件|*.*";
 
@@ -144,7 +147,8 @@ namespace ParaAIChat
                     return;
                 }
 
-                if (pickKind == 8) RoomSendImageFromFile(s);     // 群聊发送图片
+                if (pickKind == 9) VoiceImportRefFromFile(s);    // 角色语音条参考音色
+                else if (pickKind == 8) RoomSendImageFromFile(s);// 群聊发送图片
                 else if (pickKind == 7) ChatSendImageFromFile(s);// 私聊发送图片
                 else if (pickKind == 6) WbImportFromFile(s);     // 酒馆世界书 JSON
                 else if (pickKind == 3) ImportAvatarFrom(s);     // 头像：直接复制进头像目录

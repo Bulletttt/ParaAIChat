@@ -34,7 +34,7 @@
 3. **SillyTavern Memory Books & EGMemory**
    - 群聊长期记忆结构参考了上述社区方案的「分群独立沉淀 + 按话题按需召回 + 滚动压缩概括」记忆组织原则。
 4. **开源多智能体剧本杀社区实践**
-   - 借鉴了多智能体推理游戏中的严格信息隔离（角色私密视角）、滚动摘要压缩（防长对话降智）、分轮搜证（一搜公共区 / 二搜私密区）及证物公开/私藏博弈机制；代表性参考项目包括 `ScottishFold007/ai-murder-mystery`、`Zewang0217/ai-jubensha` 等。
+   - 借鉴了多智能体推理游戏中的严格信息隔离（角色私密视角）、滚动摘要压缩（防长对话降智）、分轮搜证（一搜公共区 / 二搜私密区）、证物公开/私藏博弈，以及 **独醒（`tpxbps/sober-alone`，MIT License，https://github.com/tpxbps/sober-alone）** 提出的 AI 内部心理怀疑图与抢麦反驳调度（`suspicion_graph` / `need_response`）、推理博弈边界原则、带编号线索引用（`[c01]`）及两步式剧本工坊（大纲逻辑自检 → 终稿生成）设计理念；其他代表性参考项目包括 `ScottishFold007/ai-murder-mystery`、`Zewang0217/ai-jubensha` 等。
 5. **Apple WWDC《Designing Fluid Interfaces》**
    - 手机界面弹出、图标锚定缩放与底部上滑返回桌面的弹簧动效曲线参数参考了该交互设计指南。
 6. **社区公开接口文档参考**

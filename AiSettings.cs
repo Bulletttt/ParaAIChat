@@ -314,6 +314,19 @@ namespace ParaAIChat
             }
             y += 70f;
 
+            // ---------- 角色语音条（火山 1.5 / MiniMax / OpenAI 兼容 / Fish Audio） ----------
+            VoiceEnsureConfig();
+            string vBrief = VoiceReady()
+                ? ("已开启 · " + VoiceProvShort[VoiceProvider()] + " · " + (cfgVoiceModel.Value ?? ""))
+                : "未开启 · 支持火山 1.5 / 火山 TTS / MiniMax / OpenAI / Fish";
+            ApCard(new Rect(0f, y, cw, 58f));
+            GUI.Label(new Rect(14f, y + 9f, cw - 54f, 20f), "角色语音条", apBody);
+            GUI.Label(new Rect(14f, y + 29f, cw - 54f, 18f), vBrief, apSub);
+            IcDraw(new Rect(cw - 28f, y + 20f, 16f, 16f), "chevron-right", WxDim);
+            if (GUI.Button(new Rect(0f, y, cw, 58f), GUIContent.none, GUIStyle.none))
+                OpenVoiceSettingsPage(page, selected);
+            y += 70f;
+
             // ---------- 接口 ----------
             GUI.Label(new Rect(0f, y, 160f, 18f), "接口", apGroup);
             y += 22f;

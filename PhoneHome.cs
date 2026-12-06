@@ -35,6 +35,7 @@ namespace ParaAIChat
             new AppDef("设置",   "设", new Color(0.557f, 0.557f, 0.576f), 9),    // #8E8E93
             new AppDef("附近",   "近", new Color(0.180f, 0.720f, 0.620f), 27),   // 翡翠青
             new AppDef("世界书", "书", new Color(0.545f, 0.361f, 0.965f), 28),   // 星紫
+            new AppDef("片场",   "影", new Color(0.950f, 0.440f, 0.380f), 36),   // 珊瑚胶片红
         };
 
         private static Texture2D[] appIcons;
@@ -135,12 +136,12 @@ namespace ParaAIChat
                     DateTime.Now.ToString("MM/dd") + "  " + WeekCn(DateTime.Now.DayOfWeek), sClockSub);
             }
 
-            // App 网格：现代皮肤用 3 列居中，原版经典保留 4 列
-            int cols = modern ? 3 : 4;
+            // App 网格：10 个图标采用 4 列布局（像真 iPhone 主屏，上方小组件 + 底部 Dock 间距刚好）
+            int cols = 4;
             float cell = pw / cols;
-            float iconSize = modern ? 58f : 60f;
-            float rowH = iconSize + 22f + (modern ? 12f : 12f);
-            float gy = modern ? (top + 178f) : (top + 104f);
+            float iconSize = modern ? 54f : 56f;
+            float rowH = iconSize + 22f + 10f;
+            float gy = modern ? (top + 176f) : (top + 104f);
             for (int i = 0; i < Apps.Length; i++)
             {
                 int r = i / cols, c = i % cols;
@@ -184,6 +185,7 @@ namespace ParaAIChat
                     if (ap >= 0 && ap < pgIconAnchorSet.Length)
                     { pgIconAnchor[ap] = pgAnchor; pgIconAnchorSet[ap] = true; }
                     if (ap == 8) meFrom = 0;      // 从主屏图标进「我的账号」→ 返回回主屏
+                    if (ap == 36) studioFrom = 0; // 从主屏图标进「片场」→ 返回回主屏
                     page = ap;
                     if (ap == 14) Refresh();   // 进微信前把家庭成员读出来
                 }

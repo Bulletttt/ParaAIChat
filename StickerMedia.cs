@@ -427,6 +427,12 @@ namespace ParaAIChat
 
         private string ChatMessagePromptText(string text, bool mine, bool hasVisionImg = false)
         {
+            if (IsVoiceMsg(text))
+            {
+                string vf, vtr; int vsec;
+                if (ParseVoiceMsg(text, out vf, out vsec, out vtr))
+                    return "[语音消息：" + vtr + "]";
+            }
             if (IsRedPacket(text)) return RedPacketToPromptText(text, mine);
             string stk;
             if (TryParseSticker(text, out stk))
@@ -442,6 +448,17 @@ namespace ParaAIChat
         private string ChatMessagePreviewText(string text)
         {
             if (string.IsNullOrEmpty(text)) return "";
+            if (IsVoiceMsg(text))
+            {
+                string vf, vtr; int vsec;
+                if (ParseVoiceMsg(text, out vf, out vsec, out vtr))
+                {
+                    if (vf == "__GEN__") return "[语音生成中…]";
+                    if (vf == "__ERR__") return "[语音] " + vtr;
+                    return vsec > 0 ? ("[语音 " + vsec + "\"]") : "[语音]";
+                }
+                return "[语音]";
+            }
             int rpA, rpSt; string rpN, rpSum;
             if (TryParseRedPacket(text, out rpA, out rpN, out rpSt)) return "[微信红包] " + rpN;
             if (TryParseGroupRedPacket(text, out rpA, out rpN, out rpSt, out rpSum)) return "[拼手气红包] " + rpN;

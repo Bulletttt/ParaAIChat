@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace ParaAIChat
 {
-    [BepInPlugin("paralives.aichat", "Paralives AI Chat", "0.7.0")]
+    [BepInPlugin("paralives.aichat", "Paralives AI Chat", "0.7.2")]
     public partial class AiChatPlugin : BaseUnityPlugin
     {
         // 供 Harmony 补丁读取
@@ -27,7 +27,7 @@ namespace ParaAIChat
                 return p != null && p.open && (p.page == 2 || p.page == 6 || p.page == 7 || p.page == 8 || p.page == 10
                     || p.page == 12 || p.page == 14 || p.page == 15 || p.page == 18 || p.page == 19
                     || p.page == 20 || p.page == 21 || p.page == 22 || p.page == 26 || p.page == 27 || p.page == 28 || p.page == 29
-                    || p.page == 30 || p.page == 31 || p.page == 32 || p.page == 33 || p.page == 34 || p.page == 35);
+                    || p.page == 30 || p.page == 31 || p.page == 32 || p.page == 33 || p.page == 34 || p.page == 35 || p.page == 36 || p.page == 37);
             }
         }
 
@@ -146,8 +146,8 @@ namespace ParaAIChat
         // Apple《Designing Fluid Interfaces》§7「进出走同一条路径 / 锚定来源」。
         // 之所以按页存而不是只留一个 pgAnchor：从音乐「我的」跳设置页时，
         // pgAnchor 还停在音乐图标上，退出就会缩错地方。
-        private readonly Vector2[] pgIconAnchor = new Vector2[32];
-        private readonly bool[] pgIconAnchorSet = new bool[32];
+        private readonly Vector2[] pgIconAnchor = new Vector2[40];
+        private readonly bool[] pgIconAnchorSet = new bool[40];
 
         private Vector2 AnchorFor(int pg)
         {
@@ -1028,7 +1028,6 @@ namespace ParaAIChat
             }
             if (f10Now) DebugShot();
             if (f11Now) DebugCharDump();
-            if (f12Now) DebugSay("在干嘛");
 
             if (ctrlF7)
             {
@@ -1063,8 +1062,14 @@ namespace ParaAIChat
                 else if (page == 24) page = 14;      // 群聊列表 → 发现
                 else if (page == 7) page = 14;       // 朋友圈 → 微信
                 else if (page == 8) page = meFrom;   // 我的账号：从哪进回哪去
-                else if (page == 9) page = 0;
-                else if (page == 10) page = 0;
+                else if (page == 9)
+                {
+                    if (fontPickerOpen) fontPickerOpen = false;
+                    else if (bgPickOpen) bgPickOpen = false;
+                    else if (setSub != 0) { hkCapture = false; setSub = 0; setScroll = Vector2.zero; }
+                    else page = 0;
+                }
+                else if (page == 10) { if (dtSheetOpen) dtSheetOpen = false; else page = 0; }
                 else if (page == 11) page = 0;
                 else if (page == 12) { if (nsPlayer) nsPlayer = false; else if (nsTab != 0) nsTab = 0; else page = 0; }
                 else if (page == 13) page = 14;      // 旧通讯录页 → 微信
@@ -1086,6 +1091,8 @@ namespace ParaAIChat
                     else if (biliInPlayer) biliInPlayer = false;
                     else page = 0;
                 }
+                else if (page == 36) page = studioFrom; // 片场 App → 来处（主屏 / 朋友圈设置）
+                else if (page == 37) page = voiceFrom;  // 角色语音条设置 → 来处（AI 设置 / 联系人详情）
                 else if (page == 3) GoAvatarBack();
                 else if (page == 2)
                 {
@@ -1100,6 +1107,11 @@ namespace ParaAIChat
             TickImport();   // 打开文件夹后，检测放进去的新图片并自动应用
             TickThumbs();   // 选图面板的缩略图：只在 Update 里解码，OnGUI 一律不碰 render target
             TickNativePick();   // 系统选图窗口的结果：只读文件，不阻塞、不碰窗口句柄
+            TickVoiceDuck();    // 角色语音条播放时平滑闪避音乐与 B 站视频音量
+            TickAutoFollowSelected(); // 绑定市民「跟随当前选中市民」自动切视角
+            TickMeetups();      // 微信线下约见定时派发（到点自动让市民前往玩家家或指定地段）
+            TickDailyTasks();   // 备忘录 Daily Task 定时提醒与随手记静默自动保存
+            TickAutoMoments();  // 朋友圈 NPC 后台自动发动态（默认关闭，开启后按设定现实分钟触发）
             AuditTick();        // 开发期 UI 巡检钩子：检测到 _audit_run.txt 才触发，平时零开销
             NearbyTick();       // 附近面对面交谈侦测（1s 轮询一次，平时零 API 开销）
             ProactiveTick();    // 市民主动发微信巡检（12s 轮询一次，平时零 API 开销）
@@ -1203,6 +1215,14 @@ namespace ParaAIChat
         private readonly Dictionary<int, string> nameCache = new Dictionary<int, string>();
         private float nameCacheAt = -999f;
 
+        private static bool HasCjkChar(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++)
+                if (s[i] >= '\u3040') return true; // 中日韩假名/汉字/谚文
+            return false;
+        }
+
         private string NameOf(AssetCharacter c)
         {
             if (c == null) return "未加载";
@@ -1224,7 +1244,12 @@ namespace ParaAIChat
                 if (d == null) res = "未加载";
                 else
                 {
-                    string n = (d.FirstName + " " + d.LastName).Trim();
+                    string fn = (d.FirstName ?? "").Trim();
+                    string ln = (d.LastName ?? "").Trim();
+                    string sep = (fn.Length > 0 && ln.Length > 0 && !(HasCjkChar(fn) && HasCjkChar(ln))) ? " " : "";
+                    string n = d.InvertFirstAndLastName
+                        ? (ln + sep + fn).Trim()
+                        : (fn + sep + ln).Trim();
                     res = string.IsNullOrEmpty(n) ? "无名" : n;
                 }
             }
@@ -1248,6 +1273,7 @@ namespace ParaAIChat
 
             DrawPhotoTip();
             DrawProactiveBanner();
+            DrawDailyTaskBanner();
             DrawFeedbackToasts();
             DrawDesktopLyrics();
             DrawBiliPipWindow();
@@ -1624,8 +1650,8 @@ namespace ParaAIChat
             switch (pg)
             {
                 case 0: return 0;
-                case 8: case 9: case 10: case 11: case 12: case 14: case 27: case 28: return 1;
-                case 1: case 3: case 6: case 7: case 15: case 17: case 20: case 26: case 29: return 2;
+                case 8: case 9: case 10: case 11: case 12: case 14: case 27: case 28: case 36: return 1;
+                case 1: case 3: case 6: case 7: case 15: case 17: case 20: case 26: case 29: case 37: return 2;
                 case 2: case 4: case 5: case 16: case 18: case 21: return 3;
                 default: return 1;
             }
@@ -1658,6 +1684,8 @@ namespace ParaAIChat
                 case 22: return 15;           // 向量记忆 → AI 设置（漏了这一条，返回时就按「开 App」播动画）
                 case 26: return moSetFrom;    // 朋友圈设置 → 设置 / 朋友圈
                 case 9: case 10: case 11: case 12: case 14: case 27: case 28: return 0;
+                case 36: return studioFrom;
+                case 37: return voiceFrom;
                 default: return -1;
             }
         }
@@ -2001,6 +2029,8 @@ namespace ParaAIChat
             else if (pg == 33) DrawWerewolfPage(top);
             else if (pg == 34) DrawJubenshaPage(top);
             else if (pg == 35) DrawBilibiliPage(top);
+            else if (pg == 36) DrawStudioPage(top);
+            else if (pg == 37) DrawVoiceSettingsPage(top);
             else DrawDetail(top);
         }
 
@@ -2306,7 +2336,8 @@ namespace ParaAIChat
             Rect badgeR = new Rect(px + pw - badgeW, top - 2f, badgeW, 24f);
             ApFill(new Rect(badgeR.x - 1f, badgeR.y - 1f, badgeR.width + 2f, badgeR.height + 2f), 13f, WxLine);
             ApFill(badgeR, 12f, WxFloat);
-            ApFill(new Rect(badgeR.x + 9f, badgeR.y + 9f, 6f, 6f), 3f, new Color(0.18f, 0.78f, 0.52f, 1f));
+            Color dotCol = IsCharDead(selected) ? new Color(0.62f, 0.63f, 0.65f, 1f) : new Color(0.18f, 0.78f, 0.52f, 1f);
+            ApFill(new Rect(badgeR.x + 9f, badgeR.y + 9f, 6f, 6f), 3f, dotCol);
             GUI.Label(new Rect(badgeR.x + 18f, badgeR.y, badgeR.width - 22f, badgeR.height), shortAct, apSub);
 
             // 头部柔和光晕背景卡（与头像、姓名组成人物档案 Hero）
@@ -2329,12 +2360,76 @@ namespace ParaAIChat
                 DrawAvatar(avR, selected);
             }
 
-            GUI.Label(new Rect(px, y + 94f, pw, 26f), NameOf(selected), sBigCenter);
+            string curKey = FileKeyOf(selected);
+            if (detailRemarkEditing && detailRemarkKey != curKey) detailRemarkEditing = false;
+
+            if (detailRemarkEditing)
+            {
+                // 回车直接确认保存
+                if (Event.current.type == EventType.KeyDown
+                    && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter)
+                    && GUI.GetNameOfFocusedControl() == "dt_rmk")
+                {
+                    SetRemark(selected, detailRemarkBuf);
+                    detailRemarkEditing = false;
+                    Event.current.Use();
+                }
+                else
+                {
+                    // 无边框、与原名字完全同字号同位置同居中的原地直编输入框，仅在底部留一条极细淡线提示光标所在
+                    GUIStyle rmSt = new GUIStyle(sBigCenter);
+                    rmSt.normal.background = null;
+                    rmSt.focused.background = null;
+                    rmSt.hover.background = null;
+                    rmSt.active.background = null;
+                    rmSt.normal.textColor = WxInk;
+                    rmSt.focused.textColor = WxInk;
+                    Rect rmIn = new Rect(px + 34f, y + 94f, pw - 68f, 26f);
+                    GUI.SetNextControlName("dt_rmk");
+                    detailRemarkBuf = GUI.TextField(rmIn, detailRemarkBuf ?? "", 16, rmSt);
+                    if (detailRemarkNeedFocus)
+                    {
+                        GUI.FocusControl("dt_rmk");
+                        detailRemarkNeedFocus = false;
+                    }
+                    float ulW = Mathf.Min(120f, pw - 96f);
+                    ApFill(new Rect(px + (pw - ulW) * 0.5f, y + 120f, ulW, 1.5f), 1f,
+                        new Color(WxAcc.r, WxAcc.g, WxAcc.b, 0.45f));
+
+                    // 右侧原铅笔位变为极简蓝底白勾确认钮
+                    Rect rmOk = new Rect(px + pw - 34f, y + 95f, 24f, 24f);
+                    ApFill(rmOk, 12f, WxAcc);
+                    IcDraw(new Rect(rmOk.x + 6f, rmOk.y + 6f, 12f, 12f), "check", WxOnAcc);
+                    if (GUI.Button(rmOk, GUIContent.none, GUIStyle.none))
+                    {
+                        SetRemark(selected, detailRemarkBuf);
+                        detailRemarkEditing = false;
+                    }
+                }
+            }
+            else
+            {
+                string dispNm = DisplayNameOf(selected);
+                GUI.Label(new Rect(px + 34f, y + 94f, pw - 68f, 26f), dispNm, sBigCenter);
+                // 名字右侧微铅笔图标：点击直接原地无边框改备注
+                Rect penR = new Rect(px + pw - 34f, y + 95f, 24f, 24f);
+                ApFill(penR, 12f, darkMode ? new Color(1f, 1f, 1f, 0.08f) : new Color(0f, 0f, 0f, 0.05f));
+                IcDraw(new Rect(penR.x + 6f, penR.y + 6f, 12f, 12f), "pencil", WxSub);
+                if (GUI.Button(penR, GUIContent.none, GUIStyle.none))
+                {
+                    detailRemarkEditing = true;
+                    detailRemarkNeedFocus = true;
+                    detailRemarkKey = curKey;
+                    detailRemarkBuf = DisplayNameOf(selected);
+                }
+            }
 
             AssetCharacterData d = null;
             try { d = selected.Data; } catch { }
+            string curRm = RemarkOf(selected);
             string meta = "";
-            if (d != null) meta = Mathf.RoundToInt(d.Age) + " 岁";
+            if (!string.IsNullOrEmpty(curRm)) meta = "原名 " + NameOf(selected);
+            if (d != null) meta = (meta.Length > 0 ? (meta + " · ") : "") + Mathf.RoundToInt(d.Age) + " 岁";
             GUI.Label(new Rect(px, y + 122f, pw, 16f), meta, sSubCenter);
             y += heroH + 12f;
 
@@ -2395,9 +2490,10 @@ namespace ParaAIChat
             ApButton(new Rect(px, y, pw, 44f), "发消息", delegate { chatFrom = 1; OpenChat(selected); }, true);
             y += 52f;
 
-            float hw = (pw - 10f) * 0.5f;
-            ApButton(new Rect(px, y, hw, 38f), "换头像", delegate { OpenAvatarPage(selected); }, false);
-            ApButton(new Rect(px + hw + 10f, y, hw, 38f), "编辑人设", delegate { OpenPersonaPage(selected); }, false);
+            float tw3 = (pw - 16f) / 3f;
+            ApButton(new Rect(px, y, tw3, 38f), "换头像", delegate { OpenAvatarPage(selected); }, false);
+            ApButton(new Rect(px + tw3 + 8f, y, tw3, 38f), "编辑人设", delegate { OpenPersonaPage(selected); }, false);
+            ApButton(new Rect(px + (tw3 + 8f) * 2f, y, tw3, 38f), "语音音色", delegate { OpenVoiceSettingsPage(1, selected); }, false);
         }
 
         private void StatCard(Rect r, string num, string label, string iconName, Color tint)

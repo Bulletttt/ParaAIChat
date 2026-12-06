@@ -624,10 +624,15 @@ namespace ParaAIChat
                 try
                 {
                     string cand = ChatPath(c);
-                    if (!File.Exists(cand))
+                    if (!File.Exists(cand) && !HasBoundSelf)
                     {
                         string leg = LegacyPathOf(ChatDir, ".json", c);
                         cand = (leg != null && File.Exists(leg)) ? leg : null;
+                    }
+                    else if (!File.Exists(cand))
+                    {
+                        string np = ChatNamePath(c);
+                        cand = (np != null && File.Exists(np)) ? np : null;
                     }
                     p = cand;
                     if (p != null)
@@ -1022,10 +1027,12 @@ namespace ParaAIChat
         private void WxAvatarCircle(Rect r, AssetCharacter c, Color corner)
         {
             BuildWxSkin();
+            bool dead = (c != null && IsCharDead(c));
             Texture2D custom = (c != null) ? GetAvatarTexture(c) : GetMeAvatar();
             Color old = GUI.color;
             if (custom != null)
             {
+                if (dead) GUI.color = new Color(0.52f, 0.52f, 0.54f, old.a * 0.72f);
                 GUI.DrawTexture(r, custom, ScaleMode.ScaleToFit);
                 GUI.color = corner;
                 if (wxCircleMask != null) GUI.DrawTexture(r, wxCircleMask);
@@ -1033,11 +1040,13 @@ namespace ParaAIChat
             }
             else
             {
-                Color tint = (c != null) ? ColorFromName(c) : new Color(0.42f, 0.52f, 0.66f, 1f);
+                Color tint = dead
+                    ? new Color(0.62f, 0.63f, 0.65f, 1f)
+                    : ((c != null) ? ColorFromName(c) : new Color(0.42f, 0.52f, 0.66f, 1f));
                 ApFill(r, r.width * 0.5f, tint);
                 string n = (c != null) ? NameOf(c) : MeName;
                 Color oldTx = wxAvatarTx.normal.textColor;
-                wxAvatarTx.normal.textColor = Color.white;
+                wxAvatarTx.normal.textColor = dead ? new Color(1f, 1f, 1f, 0.85f) : Color.white;
                 GUI.Label(r, n.Length > 0 ? n.Substring(0, 1) : "?", wxAvatarTx);
                 wxAvatarTx.normal.textColor = oldTx;
             }
@@ -1047,16 +1056,20 @@ namespace ParaAIChat
 
         private void WxAvatar(Rect r, AssetCharacter c, Color corner)
         {
+            bool dead = (c != null && IsCharDead(c));
             // c 为空 = 自己：走「我的头像」那张（avatars\_me.png），没有才退回字母块
             Texture2D custom = (c != null) ? GetAvatarTexture(c) : GetMeAvatar();
             Color old = GUI.color;
             if (custom != null)
             {
+                if (dead) GUI.color = new Color(0.52f, 0.52f, 0.54f, old.a * 0.72f);
                 GUI.DrawTexture(r, custom, ScaleMode.ScaleToFit);
             }
             else
             {
-                Color tint = (c != null) ? ColorFromName(c) : new Color(0.42f, 0.52f, 0.66f, 1f);
+                Color tint = dead
+                    ? new Color(0.62f, 0.63f, 0.65f, 1f)
+                    : ((c != null) ? ColorFromName(c) : new Color(0.42f, 0.52f, 0.66f, 1f));
                 GUI.color = new Color(tint.r, tint.g, tint.b, old.a);
                 GUI.DrawTexture(r, wxAvatarSq);
                 GUI.color = old;
@@ -1100,25 +1113,42 @@ namespace ParaAIChat
 
         // ================= 四个 tab =================
 
-        // 群成员里还有没有「当前存档里存在的人」
+        // 群是否属于当前存档：优先按 saveGuid 精确隔离；旧群无 saveGuid 时要求所有群成员都在当前存档中，防止别的档的群混入！
         private bool GroupAliveInSave(GroupDef g)
         {
             if (g == null || g.members == null || g.members.Count == 0) return false;
+            try
+            {
+                if (!string.IsNullOrEmpty(g.saveGuid) && SavedGameManager.Instance != null
+                    && SavedGameManager.Instance.CurrentSavedGameGUID != 0UL)
+                {
+                    string curSave = "save_" + SavedGameManager.Instance.CurrentSavedGameGUID.ToString();
+                    if (!string.Equals(g.saveGuid, curSave, StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+            }
+            catch { }
+
             List<AssetCharacter> all = null;
             try { all = CharacterManager.Instance.Characters; } catch { }
             if (all == null) return true;           // 读不到就别乱藏
+
+            int found = 0, validMembers = 0;
             for (int i = 0; i < g.members.Count; i++)
             {
                 string want = g.members[i];
                 if (string.IsNullOrEmpty(want)) continue;
+                validMembers++;
                 for (int k = 0; k < all.Count; k++)
                 {
                     AssetCharacter c = all[k];
                     if (c == null) continue;
-                    if (NameOf(c) == want) return true;
+                    if (NameOf(c) == want) { found++; break; }
                 }
             }
-            return false;
+            if (validMembers == 0) return false;
+            // 有明确 saveGuid 的群只要还有至少 1 位成员在线即可；旧版无 saveGuid 的群须全员都在当前存档才展示，彻底防跨档串群
+            return !string.IsNullOrEmpty(g.saveGuid) ? (found > 0) : (found >= validMembers);
         }
 
         private void WxChats(Rect view)
@@ -1206,15 +1236,18 @@ namespace ParaAIChat
                 if (modern)
                 {
                     WxAvatarCircle(avR, c, WxFloat);
-                    // 头像右下角在线/待机状态小绿点（带卡片色外圈镂空，还原视觉图）
-                    Rect dotOuter = new Rect(avR.x + avR.width - 12f, avR.y + avR.height - 12f, 13f, 13f);
-                    ApFill(dotOuter, 6.5f, WxFloat);
-                    ApFill(new Rect(dotOuter.x + 2f, dotOuter.y + 2f, 9f, 9f), 4.5f, new Color(0.20f, 0.80f, 0.54f, 1f));
+                    if (!IsCharDead(c))
+                    {
+                        // 头像右下角在线/待机状态小绿点（带卡片色外圈镂空；已故市民不亮绿点）
+                        Rect dotOuter = new Rect(avR.x + avR.width - 12f, avR.y + avR.height - 12f, 13f, 13f);
+                        ApFill(dotOuter, 6.5f, WxFloat);
+                        ApFill(new Rect(dotOuter.x + 2f, dotOuter.y + 2f, 9f, 9f), 4.5f, new Color(0.20f, 0.80f, 0.54f, 1f));
+                    }
                 }
                 else WxAvatar(new Rect(r.x + 12f, r.y + 10f, 48f, 48f), c);
 
                 WxConvInfo cv = WxConvOf(c);
-                GUI.Label(new Rect(r.x + 68f, r.y + 12f, r.width - 140f, 22f), NameOf(c), wxCellTx);
+                GUI.Label(new Rect(r.x + 68f, r.y + 12f, r.width - 140f, 22f), DisplayNameOf(c), wxCellTx);
                 GUI.Label(new Rect(r.x + 68f, r.y + 36f, r.width - 80f, 18f), cv.preview, wxSubTx);
                 if (cv.time.Length > 0)
                     GUI.Label(new Rect(r.x + r.width - 74f, r.y + 13f, 62f, 16f), cv.time, wxTimeTx);
@@ -1258,9 +1291,48 @@ namespace ParaAIChat
             list.Sort(delegate (AssetCharacter a, AssetCharacter b)
             { return string.Compare(NameOf(a), NameOf(b), StringComparison.OrdinalIgnoreCase); });
 
+            // 预先算出字母索引表，先处理右侧索引条点击并消费事件，同时联系人行点击区右缩 28px，彻底杜绝点击穿透！
+            List<string> letters = new List<string>();
+            List<float> letterY = new List<float>();
+            {
+                float py = 2f * WX_FUNC + 12f;
+                string pcur = "";
+                for (int i = 0; i < list.Count; i++)
+                {
+                    string L = WxLetter(list[i]);
+                    if (L != pcur)
+                    {
+                        pcur = L;
+                        letters.Add(L);
+                        letterY.Add(py);
+                        py += 22f;
+                    }
+                    py += 62f;
+                }
+            }
+
+            float idxPadRight = (letters.Count > 1) ? 28f : 0f;
+            Rect idxPill = Rect.zero;
+            float idxStep = 16f, idxPadV = 5f, idxY0 = 0f, pxIdx = 0f;
+            if (letters.Count > 1)
+            {
+                float total = letters.Count * idxStep;
+                float pillH = total + idxPadV * 2f;
+                idxY0 = view.y + Mathf.Max(6f, (view.height - pillH) * 0.5f);
+                pxIdx = view.x + view.width - 23f;
+                idxPill = new Rect(pxIdx - 3f, idxY0, 24f, pillH);
+                if ((Event.current.type == EventType.MouseDown || Event.current.type == EventType.MouseDrag)
+                    && idxPill.Contains(Event.current.mousePosition))
+                {
+                    int li = Mathf.Clamp((int)((Event.current.mousePosition.y - (idxY0 + idxPadV)) / idxStep), 0, letters.Count - 1);
+                    wxScroll = new Vector2(0f, letterY[li]);
+                    Event.current.Use();
+                }
+            }
+
             float y = 0f;
             float rowW = view.width - 6f;
-            float contentH = 2f * WX_FUNC + 12f + list.Count * 62f + list.Count * 24f + 40f;
+            float contentH = 2f * WX_FUNC + 12f + list.Count * 62f + letters.Count * 22f + 40f;
             Rect canvas = new Rect(0f, 0f, rowW, contentH);
             wxScroll = DragScroll("wxContacts", view, wxScroll, contentH);
             wxScroll = GUI.BeginScrollView(view, wxScroll, canvas, false, false,
@@ -1275,8 +1347,6 @@ namespace ParaAIChat
             WxGapBar(new Rect(0f, y, rowW, 12f));
             y += 12f;
 
-            List<string> letters = new List<string>();
-            List<float> letterY = new List<float>();
             string cur = "";
             for (int i = 0; i < list.Count; i++)
             {
@@ -1284,7 +1354,6 @@ namespace ParaAIChat
                 if (L != cur)
                 {
                     cur = L;
-                    letters.Add(L); letterY.Add(y);
                     GUI.color = WxGap;
                     GUI.DrawTexture(new Rect(0f, y, rowW, 22f), Texture2D.whiteTexture);
                     GUI.color = Color.white;
@@ -1295,8 +1364,10 @@ namespace ParaAIChat
                 Rect r = new Rect(0f, y, rowW, 62f);
                 WxRowBg(r, 72f);
                 WxAvatar(new Rect(r.x + 12f, r.y + 8f, 48f, 48f), c);
-                GUI.Label(new Rect(r.x + 72f, r.y + 18f, r.width - 92f, 24f), NameOf(c), wxCellTx);
-                if (GUI.Button(r, GUIContent.none, GUIStyle.none))
+                string disp = DisplayNameOf(c) + (IsCharDead(c) ? "（已故）" : "");
+                GUI.Label(new Rect(r.x + 72f, r.y + 18f, r.width - 92f - idxPadRight, 24f), disp, wxCellTx);
+                Rect rowHit = new Rect(r.x, r.y, r.width - idxPadRight, r.height);
+                if (GUI.Button(rowHit, GUIContent.none, GUIStyle.none))
                 {
                     selected = c; page = 1; chatFrom = 14;
                 }
@@ -1304,24 +1375,16 @@ namespace ParaAIChat
             }
             GUI.EndScrollView();
 
-            // 右侧字母索引：居中对齐 + 轻量半透明胶囊底，避免窄宽字母参差贴边
+            // 右侧字母索引视觉绘制（点击已在上方提前拦截并消费）
             if (letters.Count > 1)
             {
-                float step = 16f;
-                float padV = 5f;
-                float total = letters.Count * step;
-                float pillH = total + padV * 2f;
-                float y0 = view.y + Mathf.Max(6f, (view.height - pillH) * 0.5f);
-                float pxIdx = view.x + view.width - 23f;
-                Rect pill = new Rect(pxIdx, y0, 18f, pillH);
+                Rect pill = new Rect(pxIdx, idxY0, 18f, letters.Count * idxStep + idxPadV * 2f);
                 ApFill(pill, 9f, darkMode ? new Color(1f, 1f, 1f, 0.08f) : new Color(0f, 0f, 0f, 0.05f));
                 GUIStyle idxSt = St(10, WxSub, TextAnchor.MiddleCenter, false);
                 for (int i = 0; i < letters.Count; i++)
                 {
-                    Rect hit = new Rect(pxIdx, y0 + padV + i * step, 18f, step);
+                    Rect hit = new Rect(pxIdx, idxY0 + idxPadV + i * idxStep, 18f, idxStep);
                     GUI.Label(hit, letters[i], idxSt);
-                    if (GUI.Button(hit, GUIContent.none, GUIStyle.none))
-                        wxScroll = new Vector2(0f, letterY[i]);
                 }
             }
             if (list.Count == 0)

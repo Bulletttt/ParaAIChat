@@ -1444,9 +1444,18 @@ namespace ParaAIChat
                 GUI.Label(new Rect(sx, stripY + 38f, slotW, 18f), lbl, St(9, lblC, TextAnchor.MiddleCenter, speaking));
             }
 
-            // 2) 中间场上记录流
+            // 2) 中间场上记录流（发言/PK/遗言/赛后复盘输入框随字数自动叠高）
+            float wwInH = 38f;
+            if (wwStage == 2 && !wwBusy && wwTurnIdx >= 0 && wwTurnIdx < wwPlayers.Count && wwPlayers[wwTurnIdx].isMe)
+                wwInH = ApCalcAutoInputH(wwInput, pw - 62f - 34f, 38f, 92f);
+            else if (wwStage == 7 && !wwBusy && wwPkIdx >= 0 && wwPkIdx < wwPkList.Count && wwPkList[wwPkIdx].isMe)
+                wwInH = ApCalcAutoInputH(wwInput, pw - 64f - 34f, 38f, 92f);
+            else if (wwStage == 8)
+                wwInH = ApCalcAutoInputH(wwInput, pw - 58f - 46f - 38f, 38f, 92f);
+            else if (wwStage == 5)
+                wwInH = ApCalcAutoInputH(wwInput, pw - 60f - 34f, 36f, 90f);
             float footH = (wwStage == 3 || wwStage == 6 || (wwStage == 1 && wwWaitingMeNight)) ? 114f
-                : ((wwStage == 5) ? 98f : 62f);
+                : ((wwStage == 5) ? (60f + wwInH) : (24f + wwInH));
             float feedTop = stripY + stripH + 8f;
             float feedH = PanelRect.y + H - feedTop - footH - 16f;
             if (feedH < 90f) feedH = 90f;
@@ -1544,15 +1553,11 @@ namespace ParaAIChat
                 if (myTurn)
                 {
                     float btnW = 62f;
-                    Rect inR = new Rect(px, fy + 6f, pw - btnW - 8f, 38f);
-                    ApField(inR, 19f, true);
-                    ApGhostTx(new Rect(inR.x + 12f, inR.y, inR.width - 24f, inR.height), "发表你的推理或身份发言…", wwInput);
-                    bool enter = Event.current.type == EventType.KeyDown
-                        && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter);
-                    wwInput = GUI.TextField(new Rect(inR.x + 12f, inR.y + 8f, inR.width - 24f, 22f),
-                        wwInput == null ? "" : wwInput, 120, apInput);
-                    ApButton(new Rect(inR.xMax + 8f, fy + 6f, btnW, 38f), "发言", delegate { WwSubmitMySpeech(); }, true);
-                    if (enter && !string.IsNullOrEmpty(wwInput)) { WwSubmitMySpeech(); Event.current.Use(); }
+                    Rect inR = new Rect(px, fy + 6f, pw - btnW - 8f, wwInH);
+                    bool enter;
+                    ApDrawAutoInput(inR, "wwin2", ref wwInput, "发表你的推理或身份发言…", 300, 38f, !string.IsNullOrEmpty(wwInput), out enter);
+                    ApButton(new Rect(inR.xMax + 8f, fy + 6f + wwInH - 38f, btnW, 38f), "发言", delegate { WwSubmitMySpeech(); }, true);
+                    if (enter && !string.IsNullOrEmpty(wwInput)) WwSubmitMySpeech();
                 }
                 else
                 {
@@ -1629,15 +1634,11 @@ namespace ParaAIChat
                 if (myPk)
                 {
                     float btnW = 64f;
-                    Rect inR = new Rect(px, fy + 6f, pw - btnW - 8f, 38f);
-                    ApField(inR, 19f, true);
-                    ApGhostTx(new Rect(inR.x + 12f, inR.y, inR.width - 24f, inR.height), "平票 PK · 赶紧为自己辩解拉票…", wwInput);
-                    bool enter = Event.current.type == EventType.KeyDown
-                        && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter);
-                    wwInput = GUI.TextField(new Rect(inR.x + 12f, inR.y + 8f, inR.width - 24f, 22f),
-                        wwInput == null ? "" : wwInput, 120, apInput);
-                    ApButton(new Rect(inR.xMax + 8f, fy + 6f, btnW, 38f), "辩解", delegate { WwSubmitMyPkSpeech(); }, true);
-                    if (enter && !string.IsNullOrEmpty(wwInput)) { WwSubmitMyPkSpeech(); Event.current.Use(); }
+                    Rect inR = new Rect(px, fy + 6f, pw - btnW - 8f, wwInH);
+                    bool enter;
+                    ApDrawAutoInput(inR, "wwin7", ref wwInput, "平票 PK · 赶紧为自己辩解拉票…", 300, 38f, !string.IsNullOrEmpty(wwInput), out enter);
+                    ApButton(new Rect(inR.xMax + 8f, fy + 6f + wwInH - 38f, btnW, 38f), "辩解", delegate { WwSubmitMyPkSpeech(); }, true);
+                    if (enter && !string.IsNullOrEmpty(wwInput)) WwSubmitMyPkSpeech();
                 }
                 else
                 {
@@ -1650,36 +1651,30 @@ namespace ParaAIChat
             else if (wwStage == 8)
             {
                 float btnW = 58f, skipW = 46f;
-                Rect inR = new Rect(px, fy + 6f, pw - btnW - skipW - 12f, 38f);
-                ApField(inR, 19f, true);
-                ApGhostTx(new Rect(inR.x + 12f, inR.y, inR.width - 24f, inR.height), "你出局了，留一句遗言交代视角…", wwInput);
-                bool enter = Event.current.type == EventType.KeyDown
-                    && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter);
-                wwInput = GUI.TextField(new Rect(inR.x + 12f, inR.y + 8f, inR.width - 24f, 22f),
-                    wwInput == null ? "" : wwInput, 120, apInput);
-                ApButton(new Rect(inR.xMax + 6f, fy + 6f, btnW, 38f), "发言", delegate { WwSubmitMyLastWords(false); }, true);
-                ApButton(new Rect(inR.xMax + 6f + btnW + 6f, fy + 6f, skipW, 38f), "跳过", delegate { WwSubmitMyLastWords(true); }, false);
-                if (enter && !string.IsNullOrEmpty(wwInput)) { WwSubmitMyLastWords(false); Event.current.Use(); }
+                Rect inR = new Rect(px, fy + 6f, pw - btnW - skipW - 12f, wwInH);
+                bool enter;
+                ApDrawAutoInput(inR, "wwin8", ref wwInput, "你出局了，留一句遗言交代视角…", 300, 38f, !string.IsNullOrEmpty(wwInput), out enter);
+                float bY = fy + 6f + wwInH - 38f;
+                ApButton(new Rect(inR.xMax + 6f, bY, btnW, 38f), "发言", delegate { WwSubmitMyLastWords(false); }, true);
+                ApButton(new Rect(inR.xMax + 6f + btnW + 6f, bY, skipW, 38f), "跳过", delegate { WwSubmitMyLastWords(true); }, false);
+                if (enter && !string.IsNullOrEmpty(wwInput)) WwSubmitMyLastWords(false);
             }
             else if (wwStage == 5)
             {
                 float btnW = 60f;
-                Rect inR = new Rect(px, fy + 2f, pw - btnW - 8f, 36f);
-                ApField(inR, 18f, true);
-                ApGhostTx(new Rect(inR.x + 12f, inR.y, inR.width - 24f, inR.height), "赛后复盘吐槽，市民会接茬…", wwInput);
-                bool enter = Event.current.type == EventType.KeyDown
-                    && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter);
-                wwInput = GUI.TextField(new Rect(inR.x + 12f, inR.y + 7f, inR.width - 24f, 22f),
-                    wwInput == null ? "" : wwInput, 100, apInput);
-                ApButton(new Rect(inR.xMax + 8f, fy + 2f, btnW, 36f), "发送", delegate { WwSubmitAfterChat(); }, !wwBusy);
-                if (enter && !wwBusy && !string.IsNullOrEmpty(wwInput)) { WwSubmitAfterChat(); Event.current.Use(); }
+                Rect inR = new Rect(px, fy + 2f, pw - btnW - 8f, wwInH);
+                bool enter;
+                ApDrawAutoInput(inR, "wwin5", ref wwInput, "赛后复盘吐槽，市民会接茬…", 300, 36f, !wwBusy && !string.IsNullOrEmpty(wwInput), out enter);
+                ApButton(new Rect(inR.xMax + 8f, fy + 2f + wwInH - 36f, btnW, 36f), "发送", delegate { WwSubmitAfterChat(); }, !wwBusy);
+                if (enter && !wwBusy && !string.IsNullOrEmpty(wwInput)) WwSubmitAfterChat();
 
+                float actY = fy + wwInH + 8f;
                 float w3 = (pw - 12f) / 3f;
-                ApButton(new Rect(px, fy + 44f, w3, 38f),
+                ApButton(new Rect(px, actY, w3, 38f),
                     wwBusy ? "回复中…" : (wwAfterTalkDone ? "再听复盘" : "听市民复盘"),
                     delegate { if (!wwBusy) StartCoroutine(WwAfterTalkCo("", wwGameGen)); }, !wwBusy && !wwAfterTalkDone);
                 string wwMemLbl = wwMemoBusy ? "写入中…" : (wwMemoSaved ? "已写入 ✓" : "写入记忆");
-                ApButton(new Rect(px + w3 + 6f, fy + 44f, w3, 38f), wwMemLbl, delegate
+                ApButton(new Rect(px + w3 + 6f, actY, w3, 38f), wwMemLbl, delegate
                 {
                     if (wwMemoBusy || wwMemoSaved) return;
                     wwMemoBusy = true;
@@ -1693,7 +1688,7 @@ namespace ParaAIChat
                         else wwErr = msg;
                     }));
                 }, false);
-                ApButton(new Rect(px + (w3 + 6f) * 2f, fy + 44f, w3, 38f), "再来一局", delegate { WwResetToLobby(); }, true);
+                ApButton(new Rect(px + (w3 + 6f) * 2f, actY, w3, 38f), "再来一局", delegate { WwResetToLobby(); }, true);
             }
         }
 

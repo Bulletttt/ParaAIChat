@@ -27,6 +27,7 @@ namespace ParaAIChat
             Color.white,                              // 设置
             Color.white,                              // 附近
             Color.white,                              // 世界书
+            Color.white,                              // 片场
         };
 
         private void BuildAppGlyphs(float S)
@@ -252,6 +253,7 @@ namespace ParaAIChat
                     case 4: top = new Color(0.647f, 0.671f, 0.749f); bot = new Color(0.565f, 0.588f, 0.667f); break;
                     case 6: top = new Color(0.320f, 0.700f, 0.650f); bot = new Color(0.240f, 0.600f, 0.560f); break;
                     case 7: top = new Color(0.560f, 0.450f, 0.800f); bot = new Color(0.450f, 0.350f, 0.700f); break;
+                    case 8: top = new Color(0.920f, 0.460f, 0.420f); bot = new Color(0.800f, 0.340f, 0.320f); break;
                     default: top = new Color(0.796f, 0.812f, 0.843f); bot = new Color(0.722f, 0.741f, 0.780f); break;
                 }
                 top = Pale(top); bot = Pale(bot);
@@ -270,6 +272,7 @@ namespace ParaAIChat
                     case 4: b = C(0.961f, 0.722f, 0.180f); break; // 我的 暖阳黄
                     case 6: b = C(0.086f, 0.698f, 0.780f); break; // 附近 海风青
                     case 7: b = C(0.616f, 0.392f, 0.965f); break; // 世界书 星云紫
+                    case 8: b = C(0.950f, 0.380f, 0.450f); break; // 片场 胶片珊瑚红
                     default: b = C(0.392f, 0.455f, 0.545f); break; // 设置 岩灰
                 }
                 top = Color.Lerp(b, Color.white, 0.08f);
@@ -288,6 +291,7 @@ namespace ParaAIChat
                     case 4: b = C(0.204f, 0.780f, 0.349f); break; // 我的 翠绿
                     case 6: b = C(0.188f, 0.690f, 0.780f); break; // 附近 冰川青
                     case 7: b = C(0.345f, 0.337f, 0.839f); break; // 世界书 靛蓝紫
+                    case 8: b = C(0.960f, 0.330f, 0.380f); break; // 片场 胶片红
                     default: b = C(0.392f, 0.455f, 0.545f); break; // 设置 钛灰
                 }
                 top = Color.Lerp(b, Color.white, 0.10f);
@@ -306,6 +310,7 @@ namespace ParaAIChat
                     case 4: b = C(0.494f, 0.612f, 0.722f); break; // 我的 雾霾蓝
                     case 6: b = C(0.450f, 0.640f, 0.630f); break; // 附近 青瓷灰绿
                     case 7: b = C(0.565f, 0.494f, 0.647f); break; // 世界书 薰衣草灰紫
+                    case 8: b = C(0.790f, 0.490f, 0.450f); break; // 片场 陶土粉红
                     default: b = C(0.604f, 0.561f, 0.525f); break; // 设置 燕麦褐
                 }
                 top = Color.Lerp(b, Color.white, 0.06f);

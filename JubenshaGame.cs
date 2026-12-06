@@ -35,9 +35,17 @@ namespace ParaAIChat
             public string title = "";       // 证物名称
             public string detail = "";      // 证物详情（纯客观物证描述，不含括号剧透）
             public string ownerHint = "";   // 指向哪位角色（仅用于 AI 真凶判断是否私藏）
+            public string unlocksPlace = "";// 搜出后自然解锁的二搜私密房间名（留空则不解锁）
+            public bool isSmokeBomb = false;// true=烟雾弹/无辜者黑料（用于搅浑水）
             public bool found = false;
             public bool hidden = false;     // true=被搜证人私藏（其他人不可见）
             public bool hiddenByMe = false; // true=被玩家私藏（仅玩家在证物本里可见，可随时选择公开）
+        }
+
+        private class JbQuizQ
+        {
+            public string question = "";
+            public string[] options = new string[0];
         }
 
         private class JbScript
@@ -45,10 +53,13 @@ namespace ParaAIChat
             public string title = "";
             public string style = "";
             public string dmName = "主理警探"; // 剧本内带身份的 DM 主持 NPC
-            public string intro = "";       // 公共案情背景
-            public string truth = "";       // 完整真相复盘
+            public string dmPersona = "";     // 贴合剧本年代/画风的 DM 性格与说话口吻
+            public string midEvent = "";      // 一搜结束时的中场突发事件（推动解锁剩余二搜私密区）
+            public string intro = "";         // 公共案情背景
+            public string truth = "";         // 完整真相复盘
             public readonly List<JbRoleDef> roles = new List<JbRoleDef>();
             public readonly List<JbClueDef> clues = new List<JbClueDef>();
+            public readonly List<JbQuizQ> quiz = new List<JbQuizQ>(); // 可选：1v1 私密心测分角题库
         }
 
         private class JbPlayer
@@ -58,6 +69,12 @@ namespace ParaAIChat
             public string name = "";        // 市民名字 / 玩家名
             public JbRoleDef role = null;   // 抽到的剧本角色
             public bool introDone = false;
+            public string quizAnswers = ""; // 私密心测作答（仅后台与赛后复盘档案可见）
+            public string dmReason = "";    // DM 私密分角判词（仅本人递本时与赛后复盘档案可见）
+            public readonly Dictionary<string, string> suspicionMap = new Dictionary<string, string>(); // 内部心理怀疑图（角色名 -> 怀疑度与理由）
+            public bool needResponse = false; // 是否刚被踩到痛脚/点名质疑，需优先抢麦反驳
+            public string topSuspect = "";    // 当前最怀疑的角色短名
+            public int topSuspicionScore = 0; // 0~10 最高怀疑度
         }
 
         private class JbLog
@@ -73,11 +90,21 @@ namespace ParaAIChat
             public string text = "";
         }
 
-        // 0=大厅 / 1=读本自我介绍 / 2=搜证与自由盘问 / 3=投票指凶 / 4=真相复盘
+        // 0=大厅 / 1=读本自我介绍 / 2=搜证与自由盘问 / 3=投票指凶 / 4=真相复盘 / 5=1v1私密心测分角
         private int jbStage = 0;
         private bool jbWaitingRead = false;  // 开本后先给玩家读本时间，点「读完了」再开始自我介绍
-        private int jbModal = 0; // 0=无 / 1=看我的剧本 / 2=证物本 / 3=选择搜证点 / 4=搜到证物公开或私藏
-        private int jbSearchRound = 1;       // 1=一搜(公共现场，私密房间上锁) / 2=二搜(DM解锁私密房间)
+        private int jbModal = 0; // 0=无 / 1=看我的剧本 / 2=证物本 / 3=选择搜证点 / 4=搜到证物公开或私藏 / 5=赛后全员心测档案
+        private bool jbUseQuiz = true;       // 开本模式：true=1v1私密心测分角 / false=随机速开
+        private int jbQuizStep = 0;          // 当前作答到第几道心测题
+        private bool jbQuizAssigned = false; // DM 是否已完成私密分角等待玩家收本
+        private string jbQuizCustomInput = "";
+        private readonly List<string> jbMyQuizAnswers = new List<string>();
+        private readonly List<AssetCharacter> jbQuizPickedCitizens = new List<AssetCharacter>();
+        private Vector2 jbQuizScroll = Vector2.zero;
+        private int jbSearchRound = 1;       // 1=一搜(公共现场，私密房间需钥匙或中场事件解锁) / 2=二搜(全私密房间开放)
+        private readonly HashSet<string> jbUnlockedPlaces = new HashSet<string>(); // 通过关键线索提前解锁的二搜房间
+        private readonly HashSet<string> jbEmptyCheckedPlaces = new HashSet<string>(); // 玩家亲自翻查确认已空的房间（防止AI私藏直接暴露已搜空）
+        private int jbTurnsSinceDm = 0;      // 距离上次 DM 控场已进行的戏内讨论轮次（满 3 轮自动控场）
         private JbClueDef jbPendingClue = null;
         private readonly HashSet<string> jbSelectedKeys = new HashSet<string>();
         private int jbBetIdx = 0;
@@ -132,6 +159,8 @@ namespace ParaAIChat
             s1.title = "午夜钟声";
             s1.style = "豪门本格";
             s1.dmName = "陈探长";
+            s1.dmPersona = "民国租界老派探长，烟不离手、说话沉稳略带江湖老辣与考究腔，习惯掐着怀表核对时间线，绝不剧透但一针见血。";
+            s1.midEvent = "外头一道闷雷炸响，老宅走廊的电路骤然跳闸闪了两下；陈探长借着手电光撬开了二楼紧闭的木门，沉声宣布搜查令已批，二楼所有私密房间即刻开放搜查。";
             s1.intro = "暴雨夜，收藏家顾老爷在书房喝完安神茶后，于 22:30 被发现倒在反锁的书房内身亡，桌上的红茶杯残留氰化物。今晚宅里只有四个人在二楼活动。";
             s1.truth = "真凶是【私人医生·沈清】。顾老爷发现沈清长期倒卖假古董并准备明天报警。21:40 沈清借送安神茶之机把速溶毒胶囊粘在杯盖内侧；22:00 顾老爷合盖焖茶后饮用，22:15 毒发身亡。沈清故意把书房挂钟拨慢 15 分钟并利用细渔线从门缝拉动老式插销制造密室假象。";
             s1.roles.Add(new JbRoleDef
@@ -160,7 +189,7 @@ namespace ParaAIChat
                 publicBio = "在顾家干了二十年的老管家，掌管全宅钥匙。",
                 goals = "主线：揪出害死老爷的真凶\n支线：不要让人追查顾家备用钥匙的去向",
                 relations = "沈清：老爷最信任的医生，今晚 21:35 刚端茶进书房\n顾晨：不省心的少爷，21:20 刚跟老爷大吵一架\n林夏：今晚来做客的画廊老板，一直在研究大厅字画",
-                timeline = "21:35  在走廊看见沈清端着安神茶进书房\n21:55  端水果到书房外敲门，老爷说在忙让放门口\n22:05  路过药房时闻到一股奇怪的苦杏仁味\n22:25  听见书房里传来闷响，很快大家聚过来撞门",
+                timeline = "21:35  在走廊看见沈清端着安神茶进书房\n21:55  端水果到书房外敲门，老爷说在忙让放门口\n22:05  路过二楼拐角时闻到一阵若有若无的苦杏仁味，但分不清是从药房还是书房飘出来的\n22:25  听见书房里传来闷响，很快大家聚过来撞门",
                 secret = "你不是凶手，但你私下配了一把备用钥匙给外面欠债的儿子，很怕大家怀疑密室是靠钥匙锁的。",
                 isKiller = false
             });
@@ -169,19 +198,52 @@ namespace ParaAIChat
                 roleName = "画廊老板·林夏",
                 publicBio = "受邀来鉴赏古董的客人，与顾老爷有商业合作。",
                 goals = "主线：结合假画疑云和走廊见闻找出真凶\n支线：保护画廊名声，不主动提帮顾晨遮掩过的旧假画",
-                relations = "沈清：私人医生，22:12 曾看见他鬼鬼祟祟蹲在书房门缝前\n顾晨：老爷侄子，以前托你帮他出过手，人有点冲动\n周姨：老实本分的老管家，对宅里动静最敏感",
-                timeline = "21:15  在大厅鉴画时惊觉顾府三幅古画被换成了高仿\n21:50  回客房给助理打电话核实这批画的经手人\n22:12  出门倒水时亲眼撞见沈清蹲在书房门缝前拉什么东西\n22:30  听见动静赶到书房现场",
-                secret = "你不是凶手，手里握着『22:12 撞见沈清蹲在门缝前』和『古画被调包』两条王炸线索，关键时刻能一锤定音！",
+                relations = "沈清：私人医生，平时文质彬彬，今晚总在二楼走廊晃悠\n顾晨：老爷侄子，以前托你帮他出过手，人有点冲动\n周姨：老实本分的老管家，对宅里动静最敏感",
+                timeline = "21:15  在大厅鉴画时惊觉顾府三幅古画被换成了高仿\n21:50  回客房给助理打电话核实这批画的经手人\n22:12  出门倒水时在昏暗走廊瞥见一个穿深色长袖的背影蹲在书房门边，听见一声极轻的“咔哒”声后对方闪进拐角（看不清是沈清还是顾晨）\n22:30  听见动静赶到书房现场",
+                secret = "你不是凶手，掌握『古画被调包』和『22:12 书房门边有深色长袖背影』两条关键疑点，但当时走廊太暗你没看清脸，必须靠盘问核对才能锁死真凶！",
                 isKiller = false
             });
-            s1.clues.Add(new JbClueDef { round = 1, place = "书房现场", title = "茶杯盖内侧的白渍", detail = "青瓷茶杯盖内壁粘着一圈半透明凝胶状残留物，闻起来带有微弱的苦杏仁气息。", ownerHint = "沈清" });
-            s1.clues.Add(new JbClueDef { round = 1, place = "书房现场", title = "门缝与插销划痕", detail = "老式黄铜插销的金属环上有一道新鲜细线摩擦痕，门缝底端卡着半截极细的透明尼龙丝。", ownerHint = "沈清" });
-            s1.clues.Add(new JbClueDef { round = 1, place = "走廊阳台", title = "湿透的烟头", detail = "二楼阳台花盆里压着一枚刚熄灭不久的薄荷味烟头，滤嘴还带着潮气。", ownerHint = "顾晨" });
-            s1.clues.Add(new JbClueDef { round = 1, place = "走廊阳台", title = "走廊白色药粉脚印", detail = "书房门外地毯上留有两枚极浅的鞋印，边缘沾着些许白色细粉，朝向二楼药房方向。", ownerHint = "沈清" });
-            s1.clues.Add(new JbClueDef { round = 2, place = "药房(私密)", title = "空胶囊壳与撕碎纸角", detail = "垃圾桶底层有两枚拆开的透明空胶囊壳，旁边压着半张撕碎的草稿纸，残字写着『书房三幅真迹失窃……明早报警……沈』。", ownerHint = "沈清" });
-            s1.clues.Add(new JbClueDef { round = 2, place = "药房(私密)", title = "洗手池边的残味", detail = "药房陶瓷洗手池刚被反复冲洗过，排水口边缘仍留有淡淡的苦杏仁气味。", ownerHint = "沈清" });
-            s1.clues.Add(new JbClueDef { round = 2, place = "客房(私密)", title = "外套里的旧怀表", detail = "顾晨搭在椅背上的外套口袋里藏着一只金壳怀表，表壳侧面有一道新磕痕，指针停在 21:46。", ownerHint = "顾晨" });
-            s1.clues.Add(new JbClueDef { round = 2, place = "客房(私密)", title = "手写鉴画便签", detail = "林夏公文包里夹着一张手写便签：『顾府书房三幅古画系高仿，去年借出装裱的签收单落款为“清”』。", ownerHint = "沈清" });
+            s1.clues.Add(new JbClueDef { round = 1, place = "书房现场", title = "顾老爷的茶具与慢钟", detail = "红木桌上摆着一只喝了大半的青瓷茶杯，杯底沉淀着几片泡开的安神茶叶；墙上的西洋挂钟指针比走廊落地钟慢了整整一刻钟。", ownerHint = "沈清" });
+            s1.clues.Add(new JbClueDef { round = 1, place = "书房现场", title = "怀表压痕与药房铜钥", detail = "书桌皮垫上留着一只怀表压出的圆形凹痕，表却不翼而飞；桌角抽屉缝里掉出一把挂着黄铜牌的钥匙，牌上刻着“二楼药房”。", ownerHint = "顾晨", unlocksPlace = "药房(私密)", isSmokeBomb = true });
+            s1.clues.Add(new JbClueDef { round = 1, place = "走廊阳台", title = "薄荷烟头与配锁单据", detail = "二楼阳台花盆里压着一枚还带潮气的薄荷味烟头；旁边地砖缝里卡着半张配锁店的收据，上面隐约能看见“顾宅二楼”“周”字样，背面还夹着客房总备钥。", ownerHint = "周姨", unlocksPlace = "客房(私密)", isSmokeBomb = true });
+            s1.clues.Add(new JbClueDef { round = 1, place = "走廊阳台", title = "古画异常笔触与朱砂粉", detail = "走廊尽头挂着顾老爷最爱的一幅山水轴，画心落款处墨色浮浅，与画廊客人的鉴画放大镜上残留的新朱砂粉如出一辙。", ownerHint = "林夏", isSmokeBomb = true });
+            s1.clues.Add(new JbClueDef { round = 2, place = "药房(私密)", title = "空胶囊壳与撕碎草稿", detail = "药房垃圾桶底层有两枚拆开的透明速溶空胶囊壳，残留微弱苦杏仁气味；旁边压着半张撕碎的草稿纸，残字写着『三幅真迹被调包……明早报警……沈』。", ownerHint = "沈清" });
+            s1.clues.Add(new JbClueDef { round = 2, place = "药房(私密)", title = "沾有胶渍的细尼龙丝", detail = "药房工具盒底层缠着一卷极细的透明渔线，线头磨毛并沾着黄铜插销锈屑，旁边的青瓷杯盖内侧同样沾着一圈微弱凝胶状白渍。", ownerHint = "沈清" });
+            s1.clues.Add(new JbClueDef { round = 2, place = "客房(私密)", title = "外套里的旧怀表", detail = "顾晨搭在椅背上的外套口袋里藏着一只金壳怀表，表壳侧面有一道新磕痕，指针死死停在 21:46。", ownerHint = "顾晨", isSmokeBomb = true });
+            s1.clues.Add(new JbClueDef { round = 2, place = "客房(私密)", title = "手写鉴画便签", detail = "林夏公文包里夹着一张手写便签：『顾府书房三幅古画确系高仿，去年借出装裱的签收单落款为“清”』。", ownerHint = "沈清" });
+            s1.quiz.Add(new JbQuizQ
+            {
+                question = "暴雨砸在旧玻璃窗上。如果今晚这场雨必须落在一件东西上，你更愿意它落在：",
+                options = new string[]
+                {
+                    "A. 困在屋檐下的孤鸟",
+                    "B. 案头将谢的白茶花",
+                    "C. 石缝里疯长的野草",
+                    "D. 走廊尽头生锈的铜铃"
+                }
+            });
+            s1.quiz.Add(new JbQuizQ
+            {
+                question = "梦里有人推开一扇漆黑的木门，把桌上的四样旧物推到你面前，你下意识先伸手碰哪一样？",
+                options = new string[]
+                {
+                    "A. 停在某个时刻的金壳怀表",
+                    "B. 沾着未干墨迹的旧信纸",
+                    "C. 还在冒微弱热气的青瓷茶盏",
+                    "D. 磨得发亮的黄铜钥匙串"
+                }
+            });
+            s1.quiz.Add(new JbQuizQ
+            {
+                question = "如果你必须把一句真话藏进这栋老宅里，直到天亮都不许人发现，你会把它藏在：",
+                options = new string[]
+                {
+                    "A. 挂钟背面最响却最没人看的地方",
+                    "B. 烧了一半的壁炉灰烬里",
+                    "C. 锁在无人问津的旧木匣底层",
+                    "D. 夹进一幅人人赞叹的山水画背后"
+                }
+            });
             jbBuiltinsCache.Add(s1);
 
             // 本 2：《末班画室》
@@ -189,6 +251,8 @@ namespace ParaAIChat
             s2.title = "末班画室";
             s2.style = "校园悬疑";
             s2.dmName = "陆警官";
+            s2.dmPersona = "美院辖区刑警，冷静克制、语速利落，习惯用现场勘查和电子日志说话，偶尔用冷幽默敲打前后矛盾的人。";
+            s2.midEvent = "保卫处老师终于拿来总控钥匙，走廊警灯蓝光映在玻璃门上。陆警官拉起警戒线，宣布已拿到校方授权，助教办公桌与储藏室即刻开封核查。";
             s2.intro = "美院毕业展前夜，天才画手陆泽在 404 画室的松节油熏蒸事故中窒息身亡。门窗紧闭，画室排气扇电源被拔掉。当晚留校的只有与他关系最深的四个人。";
             s2.truth = "真凶是【指导助教·陈默】。陆泽发现陈默盗用自己未公开的毕设草稿拿去国外参赛获奖，约定今晚 22:00 对质。21:45 陈默在陆泽的冰美式里掺入强效安眠药，等他 22:05 昏睡后，将整桶高挥发溶剂泼在暖气片上并拔掉排气扇插头，随后用画室备用卡锁门离开。";
             s2.roles.Add(new JbRoleDef
@@ -216,9 +280,9 @@ namespace ParaAIChat
                 roleName = "兼职模特·苏禾",
                 publicBio = "陆泽的御用模特，一周前刚和他闹掰。",
                 goals = "主线：用时间线和所见揪出真凶\n支线：别提你偷拍了陆泽给策展人的推荐信",
-                relations = "陈默：助教，21:48 离开画室时迎面撞见他拎着一大桶松节油\n许言：陆泽室友，脾气比较冲\n阿哲：策展社长，平时总在展厅忙前忙后",
-                timeline = "21:30  去 404 拿回落下的项链，见陆泽正在喝冰美式人很清醒\n21:48  离开时在走廊擦肩遇到穿灰毛衣、拎大桶溶剂的陈默\n22:10  在楼下便利店买水（留有小票作证）",
-                secret = "你不是凶手，手里有『21:48 看见陈默拎整桶松节油』的关键目击证言！",
+                relations = "陈默：助教，平时很温和，今晚穿件浅色外套\n许言：陆泽室友，脾气冲，今晚也穿了浅色卫衣\n阿哲：策展社长，平时总在展厅忙前忙后",
+                timeline = "21:30  去 404 拿回落下的项链，见陆泽正在喝冰美式人很清醒\n21:48  离开时在熄灯的走廊擦肩遇到一个穿浅色上衣、低头拎着大桶的人（背光没看清脸，分不清是陈默还是许言）\n22:10  在楼下便利店买水（留有小票作证）",
+                secret = "你不是凶手，但 21:30 顺手偷拍了陆泽给策展人的推荐信；21:48 擦肩那个拎大桶的浅色背影到底是谁，得盘清楚！",
                 isKiller = false
             });
             s2.roles.Add(new JbRoleDef
@@ -226,19 +290,52 @@ namespace ParaAIChat
                 roleName = "策展社长·阿哲",
                 publicBio = "毕业展总负责人，负责安排展厅与布展经费。",
                 goals = "主线：查出 22:08 到底是谁刷卡锁死了 404\n支线：别让大家查布展经费的账本",
-                relations = "陈默：画室助教，平时穿着一件显眼的灰毛衣\n许言：陆泽室友，22:35 和你一起撞门\n苏禾：模特，21:50 之后就下楼了",
-                timeline = "21:25  检查 404 电源时确认排气扇正常运转\n22:08  经过走廊听见 404 门禁『滴』的一声刷卡反锁，抬头看见灰毛衣背影\n22:35  和许言闻到刺鼻气味后一起撞开门",
+                relations = "陈默：画室助教，平时穿着一件浅灰色毛衣\n许言：陆泽室友，22:35 和你一起撞门\n苏禾：模特，21:50 之后就下楼了",
+                timeline = "21:25  检查 404 电源时确认排气扇正常运转\n22:08  经过楼梯口听见 404 门禁『滴』的一声刷卡反锁，回头只瞥见一道浅色衣摆闪进拐角\n22:35  和许言闻到刺鼻气味后一起撞开门",
                 secret = "你不是凶手，但挪用了一小笔布展经费买限量颜料，担心被查账。",
                 isKiller = false
             });
-            s2.clues.Add(new JbClueDef { round = 1, place = "404画室", title = "半杯冰美式", detail = "画架旁留着半杯已经化水的冰美式，杯底沉淀着一层细密的白色粉末。", ownerHint = "陈默" });
-            s2.clues.Add(new JbClueDef { round = 1, place = "404画室", title = "滚烫的暖气片", detail = "画室暖气片周围积着大片刺鼻的松节油液体，墙角的排气扇电源插头垂在地上。", ownerHint = "陈默" });
-            s2.clues.Add(new JbClueDef { round = 1, place = "门禁后台", title = "22:08 刷卡日志", detail = "404 电子门禁日志显示，22:08:14 曾使用编号 #02 的备用门禁卡从门外反锁。", ownerHint = "陈默" });
-            s2.clues.Add(new JbClueDef { round = 1, place = "门禁后台", title = "模糊的走廊截帧", detail = "21:48 储藏室拐角监控拍到一个穿浅灰色针织衫的背影，手里拎着一桶未开封的松节油。", ownerHint = "陈默" });
-            s2.clues.Add(new JbClueDef { round = 2, place = "助教办公桌(私密)", title = "装裱好的金奖证书", detail = "抽屉底层压着一张海外赛事金奖证书与作品小样，画面构图与陆泽去年发在朋友圈的草稿高度重合。", ownerHint = "陈默" });
-            s2.clues.Add(new JbClueDef { round = 2, place = "助教办公桌(私密)", title = "缺少四粒的药板", detail = "椅背上灰毛衣的侧袋里装有一板处方助眠药，铝箔已经撕开了四格。", ownerHint = "陈默" });
-            s2.clues.Add(new JbClueDef { round = 2, place = "储藏室(私密)", title = "被划破的画纸", detail = "废纸箱里揉着一张被美工刀斜划开的炭笔习作，颜料早已干透，背面签着许言的名字。", ownerHint = "许言" });
-            s2.clues.Add(new JbClueDef { round = 2, place = "储藏室(私密)", title = "便利店购物小票", detail = "苏禾帆布包外袋里露出一张楼下便利店的打印小票，结账时间为 22:10。", ownerHint = "苏禾" });
+            s2.clues.Add(new JbClueDef { round = 1, place = "404画室", title = "被划破的习作与冰美式", detail = "画室角落垃圾桶里揉着一张被美工刀斜划开的炭笔习作，画纸边缘留着新鲜切口；画架旁摆着半杯已经化水的冰美式。", ownerHint = "许言", isSmokeBomb = true });
+            s2.clues.Add(new JbClueDef { round = 1, place = "404画室", title = "滚烫暖气与储藏室挂牌", detail = "画室暖气片烫得吓人，空气里弥漫着刺鼻的松节油味，排气扇插头垂在地上；门后挂钩上少了一把贴着“四楼储藏室”标签的钥匙。", ownerHint = "陈默", unlocksPlace = "储藏室(私密)" });
+            s2.clues.Add(new JbClueDef { round = 1, place = "门禁后台", title = "22:08 备用卡刷卡记录", detail = "404 电子门禁日志显示，22:08:14 曾使用编号 #02 的备用门禁卡从门外反锁；领用登记单压在助教办公桌的档案夹里。", ownerHint = "陈默", unlocksPlace = "助教办公桌(私密)" });
+            s2.clues.Add(new JbClueDef { round = 1, place = "门禁后台", title = "异常经费单与模糊截帧", detail = "保卫处电脑旁夹着一张毕业展经费核销单，一笔三千元的颜料款收款人竟是策展社长私人账户；21:48 走廊监控因背光只拍到一闪而过的浅色衣角。", ownerHint = "阿哲", isSmokeBomb = true });
+            s2.clues.Add(new JbClueDef { round = 2, place = "助教办公桌(私密)", title = "装裱好的金奖证书", detail = "抽屉底层压着一张海外赛事金奖证书与作品小样，画面构图与陆泽去年发在朋友圈的未公开毕设草稿几乎一模一样。", ownerHint = "陈默" });
+            s2.clues.Add(new JbClueDef { round = 2, place = "助教办公桌(私密)", title = "缺少四粒的助眠药板", detail = "椅背上那件浅灰毛衣的侧袋里装有一板处方强效助眠药，铝箔已经撕开了四格，口袋边缘沾着明显的松节油气味。", ownerHint = "陈默" });
+            s2.clues.Add(new JbClueDef { round = 2, place = "储藏室(私密)", title = "空松节油桶与灰毛衣纤维", detail = "储藏室角落藏着一只刚倒空的五升装松节油铁桶，桶口挂着几根浅灰色针织毛衣纤维，旁边还掉着苏禾拍下的推荐信照片。", ownerHint = "陈默" });
+            s2.clues.Add(new JbClueDef { round = 2, place = "储藏室(私密)", title = "便利店购物小票", detail = "失物招领箱里夹着一张楼下便利店的打印小票，结账时间为 22:10，购买了一瓶矿泉水，背面写着苏禾的手机号。", ownerHint = "苏禾", isSmokeBomb = true });
+            s2.quiz.Add(new JbQuizQ
+            {
+                question = "深夜画室只剩一盏台灯。如果必须挤出一种颜色代表你此刻的心跳，你会选：",
+                options = new string[]
+                {
+                    "A. 沉到发黑的普鲁士蓝",
+                    "B. 刺眼到像警告的朱砂红",
+                    "C. 蒙了一层灰的雾银色",
+                    "D. 看似干净却能盖住一切的钛白"
+                }
+            });
+            s2.quiz.Add(new JbQuizQ
+            {
+                question = "窗外起风时，你更容易被哪种微小的声音勾住注意力？",
+                options = new string[]
+                {
+                    "A. 炭笔划破画纸的那一声轻响",
+                    "B. 走廊尽头门禁滴答落锁的回音",
+                    "C. 楼下便利店自动门滑开的风铃",
+                    "D. 暖气片深处咕噜作响的水流声"
+                }
+            });
+            s2.quiz.Add(new JbQuizQ
+            {
+                question = "假如天亮前必须有一件东西永远留在昨晚，你宁愿留住：",
+                options = new string[]
+                {
+                    "A. 一张没署名的完美草稿",
+                    "B. 一段谁也没听见的真话",
+                    "C. 一双还没沾上颜料的干净手",
+                    "D. 一场体面却虚伪的掌声"
+                }
+            });
             jbBuiltinsCache.Add(s2);
 
             // 本 3：《温泉旅馆的第九声》
@@ -246,6 +343,8 @@ namespace ParaAIChat
             s3.title = "温泉旅馆的第九声";
             s3.style = "雪夜山庄";
             s3.dmName = "赵警长";
+            s3.dmPersona = "大雪封山被困旅馆的资深刑警，沉着粗犷中带着一丝敏锐，爱端着热茶慢悠悠拆穿时间差，语气像暴风雪山庄老电影里的警探。";
+            s3.midEvent = "山谷外的暴风雪越刮越猛，旅馆老钟又低沉地敲了一声。赵警长合上勘查本，让老板交出后厨与客房总卡，示意众人移步搜查所有私密房间。";
             s3.intro = "大雪封山的温泉旅馆里，美食博主老K在露天私汤池边滑倒撞击后脑身亡。21:00 旅馆古钟敲响九声时，所有人都听见水声，但池边地面却被人刻意泼了洗洁精。";
             s3.truth = "真凶是【旅馆主厨·白岚】。老K掌握了白岚曾用过期食材导致食客中毒的旧黑料，威胁今晚不给封口费就发视频曝光。20:50 白岚借口送清酒将无色洗洁精倒在石阶上，并把蓝牙音箱藏在灌木丛定时 21:00 播放落水声制造不在场证明，自己 20:53 亲手推倒老K后迅速回到大厅与众人一起听九点钟声。";
             s3.roles.Add(new JbRoleDef
@@ -263,9 +362,9 @@ namespace ParaAIChat
                 roleName = "探店搭档·小川",
                 publicBio = "老K的摄影师，负责剪辑视频，平时总被老K压榨。",
                 goals = "主线：找出害死老K的真凶\n支线：别提你 20:45 偷删了老K相机里的吐槽素材",
-                relations = "白岚：旅馆主厨，20:55 看见他袖口湿透急匆匆跑回厨房\n秦风：旅馆老板，平时挺客气\n南烟：爱在阳台吹风的女作家",
-                timeline = "20:40  帮老K架好三脚架被骂走\n20:45  气不过偷删了老K相机里一段贬低旅馆的素材\n20:55  在走廊撞见白岚端空托盘跑回厨房，右袖湿了一大片\n21:00  在大厅听见九声钟响和后院水声",
-                secret = "你不是凶手，掌握『20:55 看见白岚袖口湿透跑回厨房』的铁证！",
+                relations = "白岚：旅馆主厨，20:55 看见他急匆匆回厨房，袖口有点潮（他说刚洗完碗）\n秦风：旅馆老板，平时挺客气\n南烟：爱在阳台吹风的女作家",
+                timeline = "20:40  帮老K架好三脚架被骂走\n20:45  气不过偷删了老K相机里一段贬低旅馆的素材\n20:55  在拐角撞见白岚端空托盘回厨房，右袖有点潮，白岚随口说刚在后厨冲水\n21:00  在大厅听见九声钟响和后院水声",
+                secret = "你不是凶手，但 20:45 偷删了老K相机素材怕被人怀疑灭口；白岚 20:55 湿袖子的说法总觉得有点怪。",
                 isKiller = false
             });
             s3.roles.Add(new JbRoleDef
@@ -283,19 +382,52 @@ namespace ParaAIChat
                 roleName = "常客作家·南烟",
                 publicBio = "长住旅馆写悬疑小说的女作家，观察力极强。",
                 goals = "主线：拆穿 21:00 落水声的时间诡计，锁定真凶\n支线：别提你新书里把老K写成了反派",
-                relations = "白岚：主厨，20:48 亲眼看见穿厨师服的人在私汤石阶倒透明液体\n小川：老K的摄影师\n秦风：焦头烂额的旅馆老板",
-                timeline = "20:48  在二楼阳台吹风，亲眼看见穿厨师服的人弯腰往石阶倒透明液体\n20:54  听见后院一声闷响，比 21:00 钟声早了整整六分钟\n21:00  下楼到大厅和大家汇合",
-                secret = "你不是凶手，手握『20:48 厨师服倒液体』与『20:54 闷响早于九点水声』两张王牌！",
+                relations = "白岚：主厨，平时话不多，21:00 准时端甜品露面\n小川：老K的摄影师\n秦风：焦头烂额的旅馆老板",
+                timeline = "20:48  在二楼阳台吹风，隔着厚重温泉雾气看见私汤石阶边有个穿浅色宽大衣服的人弯腰倒了什么（分不清是厨师服还是白色浴袍）\n20:54  听见后院一声闷响，比 21:00 钟声早了整整六分钟\n21:00  下楼到大厅和大家汇合",
+                secret = "你不是凶手，手握『20:54 闷响早于九点水声』和『20:48 雾中浅色人影倒液体』两条线索，但没看清那人是谁，必须深挖才能拆穿时间诡计！",
                 isKiller = false
             });
-            s3.clues.Add(new JbClueDef { round = 1, place = "私汤现场", title = "石阶上的滑腻泡沫", detail = "青石台阶表面异常湿滑，用温水一冲泛起细密的透明泡沫，带着淡淡的柠檬香精味。", ownerHint = "白岚" });
-            s3.clues.Add(new JbClueDef { round = 1, place = "私汤现场", title = "灌木丛里的防水音箱", detail = "池边积雪下的灌木丛里藏着一台黑色蓝牙小音箱，播放记录停在 21:00:02，曲目名为『重物落水声.mp3』。", ownerHint = "白岚" });
-            s3.clues.Add(new JbClueDef { round = 1, place = "大厅前台", title = "池边血迹状态", detail = "21:05 发现老K时，池边石缝里的血迹边缘已经凝结发暗，初步推断撞击发生在 20:53 前后。", ownerHint = "白岚" });
-            s3.clues.Add(new JbClueDef { round = 1, place = "大厅前台", title = "前台系统操作日志", detail = "前台电脑后台记录显示，20:50 至 20:57 期间持续有账单录入与打印操作，登录账号为秦风。", ownerHint = "秦风" });
-            s3.clues.Add(new JbClueDef { round = 2, place = "后厨(私密)", title = "少了一半的洗洁精", detail = "后厨水池旁那瓶柠檬味无色洗洁精少了半瓶，瓶口和底座沾着几粒尚未融化的室外雪碴。", ownerHint = "白岚" });
-            s3.clues.Add(new JbClueDef { round = 2, place = "后厨(私密)", title = "湿透的厨师袖口", detail = "后厨更衣篮里塞着一件刚换下的白色厨师服，右袖湿了一大片，袖口结着细微的淡黄色硫磺结晶。", ownerHint = "白岚" });
+            s3.clues.Add(new JbClueDef { round = 1, place = "私汤现场", title = "反常湿滑的青石台阶", detail = "私汤池边的青石台阶滑得极不自然，指腹搓上去泛起一层透明滑腻感，在硫磺味里隐约透出一丝柑橘清香。", ownerHint = "白岚" });
+            s3.clues.Add(new JbClueDef { round = 1, place = "私汤现场", title = "凝结血迹与后厨酒盅", detail = "21:05 发现老K时，池边石缝里的血迹边缘已经凝结发暗；池边木托盘底下压着一只印有“后厨专用”的金属酒盅。", ownerHint = "白岚", unlocksPlace = "后厨(私密)" });
+            s3.clues.Add(new JbClueDef { round = 1, place = "大厅前台", title = "关闭的监控与系统日志", detail = "前台监控主机在 20:42 被老板账号手动关闭了走廊录像；但 20:50 至 20:57 期间电脑确实持续有秦风的账单录入操作。台面上放着老K房间的备用房卡。", ownerHint = "秦风", unlocksPlace = "老K房间(私密)", isSmokeBomb = true });
+            s3.clues.Add(new JbClueDef { round = 1, place = "大厅前台", title = "撕毁的合同与小说大纲", detail = "前台废纸篓里团着一份被撕成两半的推广报价单，旁边落着一页手写小说大纲，把“毒舌美食博主”写成了在温泉池溺亡的反派。", ownerHint = "南烟", isSmokeBomb = true });
+            s3.clues.Add(new JbClueDef { round = 2, place = "后厨(私密)", title = "沾雪洗洁精与湿透袖口", detail = "后厨水池旁那瓶柠檬味无色洗洁精少了半瓶，瓶底沾着室外雪碴；更衣篮里一件刚换下的白色厨师服右袖湿了一大片，袖口结着淡黄色硫磺结晶。", ownerHint = "白岚" });
+            s3.clues.Add(new JbClueDef { round = 2, place = "后厨(私密)", title = "蓝牙音箱配对与落水录音", detail = "后厨储物柜里有一根沾着松针碎屑的黑色充电线，配对贴纸指向一台防水蓝牙音箱；顺着线在私汤积雪灌木丛里搜出了这台音箱，播放记录停在 21:00:02『重物落水声.mp3』。", ownerHint = "白岚" });
             s3.clues.Add(new JbClueDef { round = 2, place = "老K房间(私密)", title = "未发送的定时草稿", detail = "老K手机草稿箱里躺着一条收件人为白岚的消息：『三年前那份医院检验单在我手里，今晚十点前给答复』。", ownerHint = "白岚" });
-            s3.clues.Add(new JbClueDef { round = 2, place = "老K房间(私密)", title = "相机回收站记录", detail = "相机回收站里有一段 20:45 删除的旅馆差评素材，画面里只有空荡荡的走廊。", ownerHint = "小川" });
+            s3.clues.Add(new JbClueDef { round = 2, place = "老K房间(私密)", title = "相机回收站记录", detail = "相机回收站里有一段 20:45 删除的旅馆差评素材，操作痕迹指向摄影师小川，画面里只有空荡荡的走廊。", ownerHint = "小川", isSmokeBomb = true });
+            s3.quiz.Add(new JbQuizQ
+            {
+                question = "大雪封山。如果今晚的雪会悄悄掩盖掉一样痕迹，你希望它盖住：",
+                options = new string[]
+                {
+                    "A. 雪地里一串急匆匆的脚印",
+                    "B. 池边一朵刚落下的山茶花",
+                    "C. 灌木丛里一闪而过的微光",
+                    "D. 门廊下未寄出的旧明信片"
+                }
+            });
+            s3.quiz.Add(new JbQuizQ
+            {
+                question = "泡在热气蒸腾的雾里，你更喜欢听见哪种声音？",
+                options = new string[]
+                {
+                    "A. 古钟沉闷悠长的第九声回响",
+                    "B. 檐角冰棱啪嗒折断的脆响",
+                    "C. 远处松林被风吹过的沙沙声",
+                    "D. 什么都不要，只要彻底的寂静"
+                }
+            });
+            s3.quiz.Add(new JbQuizQ
+            {
+                question = "如果每个人心里都暗暗养着一样生灵，你觉得自己心里住着：",
+                options = new string[]
+                {
+                    "A. 一只从不轻易亮出爪子的黑猫",
+                    "B. 一株在冰面下悄悄发芽的苔藓",
+                    "C. 一尾只在深水区游动的冷鱼",
+                    "D. 一只总在黎明前惊醒的夜枭"
+                }
+            });
             jbBuiltinsCache.Add(s3);
 
             return jbBuiltinsCache;
@@ -351,6 +483,8 @@ namespace ParaAIChat
             sc.style = jo["style"] != null ? ((string)jo["style"]).Trim() : "悬疑推理";
             sc.dmName = jo["dmName"] != null ? ((string)jo["dmName"]).Trim() : "主理警探";
             if (string.IsNullOrEmpty(sc.dmName)) sc.dmName = "主理警探";
+            sc.dmPersona = jo["dmPersona"] != null ? ((string)jo["dmPersona"]).Trim() : "";
+            sc.midEvent = jo["midEvent"] != null ? ((string)jo["midEvent"]).Trim() : "";
             sc.intro = jo["intro"] != null ? ((string)jo["intro"]).Trim() : "";
             sc.truth = jo["truth"] != null ? ((string)jo["truth"]).Trim() : "";
             JArray rArr = jo["roles"] as JArray;
@@ -382,8 +516,31 @@ namespace ParaAIChat
                     cd.title = ct["title"] != null ? ((string)ct["title"]).Trim() : ("线索" + (i + 1));
                     cd.detail = ct["detail"] != null ? ((string)ct["detail"]).Trim() : "";
                     cd.ownerHint = ct["ownerHint"] != null ? ((string)ct["ownerHint"]).Trim() : "";
+                    cd.unlocksPlace = ct["unlocksPlace"] != null ? ((string)ct["unlocksPlace"]).Trim() : "";
+                    cd.isSmokeBomb = ct["isSmokeBomb"] != null && (bool)ct["isSmokeBomb"];
                     cd.found = false;
                     if (cd.detail.Length > 0) sc.clues.Add(cd);
+                }
+            }
+            JArray qArr = jo["quiz"] as JArray;
+            if (qArr != null)
+            {
+                for (int i = 0; i < qArr.Count; i++)
+                {
+                    JToken qt = qArr[i];
+                    string qText = qt["question"] != null ? ((string)qt["question"]).Trim() : "";
+                    JArray oArr = qt["options"] as JArray;
+                    if (qText.Length > 0 && oArr != null && oArr.Count >= 2)
+                    {
+                        List<string> opts = new List<string>();
+                        for (int k = 0; k < oArr.Count; k++)
+                        {
+                            string o = oArr[k] != null ? ((string)oArr[k]).Trim() : "";
+                            if (o.Length > 0) opts.Add(o);
+                        }
+                        if (opts.Count >= 2)
+                            sc.quiz.Add(new JbQuizQ { question = qText, options = opts.ToArray() });
+                    }
                 }
             }
             if (sc.intro.Length < 10 || sc.roles.Count < 4 || sc.clues.Count < 2) return null;
@@ -420,6 +577,8 @@ namespace ParaAIChat
             dst.title = src.title;
             dst.style = src.style;
             dst.dmName = string.IsNullOrEmpty(src.dmName) ? "主理警探" : src.dmName;
+            dst.dmPersona = src.dmPersona ?? "";
+            dst.midEvent = src.midEvent ?? "";
             dst.intro = src.intro;
             dst.truth = src.truth;
             for (int i = 0; i < src.roles.Count; i++)
@@ -446,12 +605,62 @@ namespace ParaAIChat
                     title = c.title,
                     detail = c.detail,
                     ownerHint = c.ownerHint,
+                    unlocksPlace = c.unlocksPlace ?? "",
+                    isSmokeBomb = c.isSmokeBomb,
                     found = false,
                     hidden = false,
                     hiddenByMe = false
                 });
             }
+            for (int i = 0; i < src.quiz.Count; i++)
+            {
+                JbQuizQ q = src.quiz[i];
+                string[] cp = new string[q.options != null ? q.options.Length : 0];
+                if (q.options != null) Array.Copy(q.options, cp, q.options.Length);
+                dst.quiz.Add(new JbQuizQ { question = q.question, options = cp });
+            }
             return dst;
+        }
+
+        private static List<JbQuizQ> JbGetScriptQuiz(JbScript sc)
+        {
+            if (sc != null && sc.quiz.Count >= 2) return sc.quiz;
+            // 外置剧本或 AI 现编新本若未自带心测题，自动使用抽象诗意风悬疑心测题库
+            List<JbQuizQ> fb = new List<JbQuizQ>();
+            fb.Add(new JbQuizQ
+            {
+                question = "假如黄昏时分必须从院子里带走一样东西放进衣袋，你会选：",
+                options = new string[]
+                {
+                    "A. 一根刚落下的黑鸟羽毛",
+                    "B. 一朵快要枯萎的干花",
+                    "C. 一截带着露水的青草",
+                    "D. 一颗被摩挲得温热的石子"
+                }
+            });
+            fb.Add(new JbQuizQ
+            {
+                question = "梦里有人递给你一面旧镜子，你低头看进去，镜面最先浮现的是：",
+                options = new string[]
+                {
+                    "A. 一团怎么也散不开的浓雾",
+                    "B. 一截烧到一半的信纸灰烬",
+                    "C. 一扇被人虚掩着的旧木窗",
+                    "D. 一滴缓缓晕开的深色墨水"
+                }
+            });
+            fb.Add(new JbQuizQ
+            {
+                question = "午夜钟响时，若有一盏灯只能照亮一个角落，你希望它照向：",
+                options = new string[]
+                {
+                    "A. 自己脚下尚未迈出的那一步",
+                    "B. 身旁那张看不清表情的侧脸",
+                    "C. 走廊尽头那把反锁的铜锁",
+                    "D. 谁也够不着的漆黑天花板"
+                }
+            });
+            return fb;
         }
 
         // ================= 开本与状态管理 =================
@@ -482,7 +691,15 @@ namespace ParaAIChat
             jbWaitingRead = false;
             jbModal = 0;
             jbSearchRound = 1;
+            jbUnlockedPlaces.Clear();
+            jbEmptyCheckedPlaces.Clear();
+            jbTurnsSinceDm = 0;
             jbPendingClue = null;
+            jbQuizStep = 0;
+            jbQuizAssigned = false;
+            jbQuizCustomInput = "";
+            jbMyQuizAnswers.Clear();
+            jbQuizPickedCitizens.Clear();
             jbBusy = false;
             jbBusyLabel = "";
             jbCompressing = false;
@@ -574,6 +791,9 @@ namespace ParaAIChat
             jbPrizePool = bet * 4;
             jbApLeft = 4; // 玩家每局拥有 4 点个人搜证点（另外 AI 市民也会轮流去搜证！）
             jbSearchRound = 1;
+            jbUnlockedPlaces.Clear();
+            jbEmptyCheckedPlaces.Clear();
+            jbTurnsSinceDm = 0;
             jbPendingClue = null;
             jbOocCooldown = 1;
             jbOocMode = false;
@@ -588,16 +808,34 @@ namespace ParaAIChat
             jbMemoBusy = false;
             jbMemoSaved = false;
             jbResetConfirmUntil = 0f;
+            jbQuizStep = 0;
+            jbQuizAssigned = false;
+            jbQuizCustomInput = "";
+            jbMyQuizAnswers.Clear();
+            jbQuizPickedCitizens.Clear();
 
-            // 洗牌 4 个剧本角色分配给玩家 + 3 位市民
+            if (jbUseQuiz)
+            {
+                // 1v1 私密心测分角：先进入你与 DM 的独立小黑屋答题，再由 AI 市民后台各自答题并由 DM 暗箱分角！
+                for (int i = 0; i < picked.Count; i++) jbQuizPickedCitizens.Add(picked[i]);
+                jbStage = 5;
+                jbQuizScroll = Vector2.zero;
+                return;
+            }
+
+            JbAssignRolesRandomAndEnter(picked);
+        }
+
+        private void JbAssignRolesRandomAndEnter(List<AssetCharacter> picked)
+        {
+            if (jbCur == null || picked == null || picked.Count < 3) return;
+            jbPlayers.Clear();
             List<JbRoleDef> rPool = new List<JbRoleDef>(jbCur.roles);
             for (int i = rPool.Count - 1; i > 0; i--)
             {
                 int j = UnityEngine.Random.Range(0, i + 1);
                 JbRoleDef tmp = rPool[i]; rPool[i] = rPool[j]; rPool[j] = tmp;
             }
-
-            // 3 位 AI 市民排在前 3 位先发言打样，玩家排第 4 位（先听大家聊再开口，不冷场！）
             for (int i = 0; i < 3; i++)
             {
                 JbPlayer np = new JbPlayer();
@@ -612,7 +850,13 @@ namespace ParaAIChat
             me.name = MeName;
             me.role = rPool[0];
             jbPlayers.Add(me);
+            JbEnterTableAfterAssign();
+        }
 
+        private void JbEnterTableAfterAssign()
+        {
+            if (jbCur == null || jbPlayers.Count < 4) return;
+            jbLogs.Clear();
             StringBuilder cast = new StringBuilder();
             for (int i = 0; i < jbPlayers.Count; i++)
             {
@@ -621,6 +865,7 @@ namespace ParaAIChat
             }
             JbAddLog(true, false, null, "",
                 "《" + jbCur.title + "》（" + jbCur.style + "）正式开本 · " + cast.ToString());
+            // 公屏绝不泄露任何人的心测答案或分角判词，只克制公布名单与开场案情
             JbAddDmLog("开场白",
                 "各位好，我是负责今晚案件的【" + jbCur.dmName + "】。\n" + jbCur.intro
                 + "\n眼下凶手就在你们四人之中。请先点下方「先看我的剧本」读完你的角色时间线与秘密，读完点「读完了 · 开始介绍」，我会先请【"
@@ -629,6 +874,170 @@ namespace ParaAIChat
             jbStage = 1;
             jbWaitingRead = true;
             jbTurnIdx = 0;
+        }
+
+        private void JbSubmitMyQuizAnswer(string ans)
+        {
+            if (jbStage != 5 || jbBusy || jbQuizAssigned || jbCur == null) return;
+            string clean = (ans ?? "").Trim();
+            if (clean.Length == 0) return;
+            List<JbQuizQ> qs = JbGetScriptQuiz(jbCur);
+            if (jbQuizStep >= qs.Count) return;
+
+            jbMyQuizAnswers.Add("Q" + (jbQuizStep + 1) + "：" + clean);
+            jbQuizCustomInput = "";
+            jbQuizStep++;
+            jbQuizScroll = Vector2.zero;
+            if (jbQuizStep >= qs.Count)
+                StartCoroutine(JbRunPrivateQuizAssignCo(jbGameGen));
+        }
+
+        // 后台私密心测分角：3 位 AI 市民各自独立用本人性格答卷 -> DM 综合 4 份私密答卷做 4 对 4 匹配 + 写专属私密判词（零剧透）
+        private IEnumerator JbRunPrivateQuizAssignCo(int gen)
+        {
+            if (jbCur == null || jbQuizPickedCitizens.Count < 3) yield break;
+            jbBusy = true;
+            jbErr = "";
+            List<JbQuizQ> qs = JbGetScriptQuiz(jbCur);
+
+            StringBuilder qBlock = new StringBuilder();
+            for (int i = 0; i < qs.Count; i++)
+            {
+                qBlock.Append("第 ").Append(i + 1).Append(" 题：").Append(qs[i].question).Append('\n');
+                for (int o = 0; o < qs[i].options.Length; o++)
+                    qBlock.Append("  ").Append(qs[i].options[o]).Append('\n');
+            }
+            string qText = qBlock.ToString();
+
+            // 1) 三位市民各自在小黑屋独立作答（严格信息隔离，彼此不可见）
+            string[] aiAnswers = new string[3];
+            for (int i = 0; i < 3; i++)
+            {
+                AssetCharacter c = jbQuizPickedCitizens[i];
+                string cName = NameOf(c);
+                jbBusyLabel = cName + " 正在小黑屋做心测 (" + (i + 1) + "/3)";
+                string sys = BuildPersonaSystem(c, "心理测试 性格 剧本杀 桌游");
+                List<LlmTurn> turns = new List<LlmTurn>();
+                LlmTurn u = new LlmTurn();
+                u.role = "user";
+                u.text = "你们几个朋友马上要玩剧本杀《" + jbCur.title + "》，开本前 DM 单独把你叫进小黑屋做 3 道私密心测来决定给你分哪个角色。\n"
+                    + "请完全按照你（" + cName + "）自己真实的性格与直觉作答，每题选一个最像你会做的选项，并用半句口语说明理由（共 3 行，格式如 `Q1：选A，因为……`），绝不写多余废话：\n"
+                    + qText;
+                turns.Add(u);
+
+                string rep = null;
+                yield return JbCallWithRetry(sys, turns, gen, delegate (string r) { rep = r; });
+                if (gen != jbGameGen) yield break;
+                aiAnswers[i] = !string.IsNullOrEmpty(rep) ? WxCleanEmoji(rep.Trim()) : "Q1：选A\nQ2：选B\nQ3：选A";
+            }
+
+            // 2) DM 统筹 4 份私密答卷做 4 对 4 不重复分角，并给每人写一句仅本人可见的私密判词
+            jbBusyLabel = jbCur.dmName + " 正在核对全员答卷并私密分角";
+            string myAnsText = string.Join("\n", jbMyQuizAnswers.ToArray());
+            string dmPersona = !string.IsNullOrEmpty(jbCur.dmPersona) ? jbCur.dmPersona : "沉稳考究、洞察人心的剧本杀 DM";
+            string dmSys = "你是剧本杀《" + jbCur.title + "》（" + jbCur.style + "）的 DM【" + jbCur.dmName + "】。\n"
+                + "人设口吻：" + dmPersona + "\n"
+                + "任务：根据 4 位玩家各自在私密小黑屋里做的心测答卷，将 4 个剧本角色（编号 0~3）一一不重复地分配给 4 位玩家（编号 0~3），并为每人写一句**仅私下递本时对该人说**的分角判词（22~48字，贴合你的人设，点出此人性格与角色气质的契合点）。\n"
+                + "绝对铁律：\n"
+                + "1) **严禁在判词中暗示、剧透或影射谁是真凶/谁是好人**！只谈性格、处事气质与角色表层魅力；\n"
+                + "2) 4 个 playerIdx (0,1,2,3) 与 4 个 roleIdx (0,1,2,3) 必须严格一一对应，绝不重复；\n"
+                + "3) 只输出一个合法 JSON 对象，不要 markdown 代码块：\n"
+                + "{\"assignments\":[{\"playerIdx\":0,\"roleIdx\":2,\"reason\":\"私密判词\"},{\"playerIdx\":1,\"roleIdx\":0,\"reason\":\"...\"},{\"playerIdx\":2,\"roleIdx\":3,\"reason\":\"...\"},{\"playerIdx\":3,\"roleIdx\":1,\"reason\":\"...\"}]}";
+
+            StringBuilder dmUsr = new StringBuilder();
+            dmUsr.Append("【4 个待分配角色（仅公开气质与主线，严禁剧透真凶）】\n");
+            for (int r = 0; r < 4; r++)
+                dmUsr.Append("roleIdx=").Append(r).Append("：【").Append(jbCur.roles[r].roleName)
+                     .Append("】").Append(jbCur.roles[r].publicBio).Append('\n');
+            dmUsr.Append("\n【4 位玩家的私密心测答卷】\n");
+            for (int i = 0; i < 3; i++)
+                dmUsr.Append("playerIdx=").Append(i).Append("（").Append(NameOf(jbQuizPickedCitizens[i])).Append("）：\n")
+                     .Append(aiAnswers[i]).Append("\n\n");
+            dmUsr.Append("playerIdx=3（").Append(MeName).Append("）：\n").Append(myAnsText).Append("\n");
+
+            List<LlmTurn> dmTurns = new List<LlmTurn>();
+            LlmTurn du = new LlmTurn();
+            du.role = "user";
+            du.text = dmUsr.ToString();
+            dmTurns.Add(du);
+
+            string dmReply = null;
+            yield return JbCallWithRetry(dmSys, dmTurns, gen, delegate (string r) { dmReply = r; });
+            if (gen != jbGameGen) yield break;
+
+            // 健壮解析 4 对 4 映射（防 LLM 缺项/重复）
+            int[] assignedRole = new int[] { -1, -1, -1, -1 };
+            string[] reasons = new string[] { "", "", "", "" };
+            bool[] roleUsed = new bool[4];
+            try
+            {
+                if (!string.IsNullOrEmpty(dmReply))
+                {
+                    int lb = dmReply.IndexOf('{');
+                    int rb = dmReply.LastIndexOf('}');
+                    if (lb >= 0 && rb > lb)
+                    {
+                        JObject jo = JObject.Parse(dmReply.Substring(lb, rb - lb + 1));
+                        JArray arr = jo["assignments"] as JArray;
+                        if (arr != null)
+                        {
+                            for (int i = 0; i < arr.Count; i++)
+                            {
+                                int pi = arr[i]["playerIdx"] != null ? (int)arr[i]["playerIdx"] : -1;
+                                int ri = arr[i]["roleIdx"] != null ? (int)arr[i]["roleIdx"] : -1;
+                                string rs = arr[i]["reason"] != null ? ((string)arr[i]["reason"]).Trim() : "";
+                                if (pi >= 0 && pi < 4 && ri >= 0 && ri < 4 && assignedRole[pi] < 0 && !roleUsed[ri])
+                                {
+                                    assignedRole[pi] = ri;
+                                    roleUsed[ri] = true;
+                                    reasons[pi] = WxCleanEmoji(rs);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            // 兜底补齐任何未分配的槽位
+            for (int p = 0; p < 4; p++)
+            {
+                if (assignedRole[p] < 0)
+                {
+                    for (int r = 0; r < 4; r++)
+                    {
+                        if (!roleUsed[r]) { assignedRole[p] = r; roleUsed[r] = true; break; }
+                    }
+                }
+                if (string.IsNullOrEmpty(reasons[p]))
+                    reasons[p] = "方才那几道题答得很有分寸，这本【" + jbCur.roles[assignedRole[p]].roleName + "】的气质与你再契合不过。";
+            }
+
+            // 组装 4 位玩家（前 3 位为 AI 市民，第 4 位为玩家，与开本顺序一致）
+            jbPlayers.Clear();
+            for (int i = 0; i < 3; i++)
+            {
+                JbPlayer np = new JbPlayer();
+                np.isMe = false;
+                np.ch = jbQuizPickedCitizens[i];
+                np.name = NameOf(jbQuizPickedCitizens[i]);
+                np.role = jbCur.roles[assignedRole[i]];
+                np.quizAnswers = aiAnswers[i];
+                np.dmReason = reasons[i];
+                jbPlayers.Add(np);
+            }
+            JbPlayer me = new JbPlayer();
+            me.isMe = true;
+            me.name = MeName;
+            me.role = jbCur.roles[assignedRole[3]];
+            me.quizAnswers = myAnsText;
+            me.dmReason = reasons[3];
+            jbPlayers.Add(me);
+
+            jbBusy = false;
+            jbBusyLabel = "";
+            jbQuizAssigned = true;
+            jbQuizScroll = Vector2.zero;
         }
 
         // AI 现场现编一部 4 人微本（支持自选题材，自动保存到 scripts/*.json 供日后重玩！）
@@ -669,21 +1078,45 @@ namespace ParaAIChat
             jbBusyLabel = string.IsNullOrEmpty(theme) ? "正在现编 4 人推理本" : ("正在创作《" + WxClip(theme, 8) + "》");
             jbErr = "";
 
-            string sys = "你是资深本格推理剧本杀作者，擅长设计逻辑严密、时间线闭环、每个人都有秘密但只有 1 位真凶的 4 人迷你本。";
+            string sys = "你是资深本格推理剧本杀主编，擅长设计致死因果严密、时间线闭环、充满反转波折、绝不一眼穿帮的 4 人迷你本。";
+
+            // 第一步（两步式剧本工坊）：先构思诡计大纲、3 个无辜者烟雾弹、模糊目击细节，并做逻辑自检堵死“第一轮秒破”漏洞！
+            jbBusyLabel = string.IsNullOrEmpty(theme) ? "工坊 1/2：构思诡计大纲与逻辑自检" : ("工坊 1/2：构思《" + WxClip(theme, 6) + "》大纲");
+            List<LlmTurn> s1Turns = new List<LlmTurn>();
+            LlmTurn u1 = new LlmTurn();
+            u1.role = "user";
+            u1.text = "请先为一部 4 人本格推理剧本杀设计【大纲与逻辑自检稿】（不需要 JSON，300~450 字精炼要点即可）。"
+                + (string.IsNullOrEmpty(theme) ? "" : ("\n题材/风格：「" + theme + "」。")) + "\n"
+                + "必须包含并完成自检：\n"
+                + "1) 死者、死亡时间与核心致死诡计（需有时间差或密室/不在场证明设计）；\n"
+                + "2) 4 名角色（1 真凶 + 3 无辜）的动机、重叠时间线与各自见不得人的支线黑料；\n"
+                + "3) **防秒破自检（关键）**：严禁让任何无辜者开局目击“真凶本人实施作案手法”！目击证言必须模糊（如昏暗背影、雾中轮廓、两人衣着相近），且一搜 4 条线索严禁放出核心致死铁证，必须靠 2 条钥匙线索解锁二搜私密区后才能锁死真凶；\n"
+                + "4) 设计 1 位贴合年代的 DM 人设、1 个中场突发解锁事件，以及 3 道抽象诗意风的 1v1 心测意象题方向。";
+            s1Turns.Add(u1);
+
+            string outline = null;
+            yield return GameLlmCall(sys, s1Turns, delegate (string r) { outline = r; }, delegate (string e) { });
+            if (gen != jbGameGen) yield break;
+
+            // 第二步：将审核通过的大纲精修为严格 JSON（含 dmPersona、midEvent、unlocksPlace、isSmokeBomb 与 3 道抽象诗意心测题）
+            jbBusyLabel = string.IsNullOrEmpty(theme) ? "工坊 2/2：精修完整剧本与心测题" : ("工坊 2/2：精修《" + WxClip(theme, 6) + "》终稿");
             List<LlmTurn> turns = new List<LlmTurn>();
             LlmTurn u = new LlmTurn();
             u.role = "user";
-            u.text = "请原创一部高质量 4 人本格推理剧本杀微本。"
-                + (string.IsNullOrEmpty(theme) ? "" : ("\n指定题材 / 风格要求：「" + theme + "」。")) + "\n"
+            u.text = (string.IsNullOrEmpty(outline)
+                    ? ("请原创一部高质量 4 人本格推理剧本杀微本。" + (string.IsNullOrEmpty(theme) ? "" : ("\n指定题材 / 风格要求：「" + theme + "」。")))
+                    : ("请严格基于以下已通过逻辑自检的大纲，精修并输出最终完整剧本 JSON：\n" + outline)) + "\n\n"
                 + "硬性要求：\n"
-                + "1) 设 1 位剧本内带身份的 DM（如 `dmName`: \"林探长\"/\"周警官\"）；\n"
-                + "2) 4 个角色里恰好 1 位 isKiller=true，另外 3 位无辜但各有见不得人的小秘密；每人都有 `goals`(主线与支线)、`relations`(对另外3人的看法)、`timeline`(3~4条带精确时间点的行踪)、`secret`；\n"
-                + "3) 给出 8 条线索（`clues`）：其中 4 条 `round: 1`（一搜公共现场，分 2 个地点）、4 条 `round: 2`（二搜私密房间，分 2 个带`(私密)`后缀的地点）；\n"
-                + "4) **极其重要**：每条证物的 `detail` 必须是**纯客观物理描写**，绝不能带括号解释/剧透（如禁止写“（凶手留下的）”），也不能直接写死谁是凶手；`ownerHint` 填该线索指向的角色短名；\n"
-                + "5) 严格只输出一个合法 JSON 对象，不要 markdown 代码块外壳：\n"
-                + "{\"title\":\"剧本名\",\"style\":\"题材标签(4字)\",\"dmName\":\"警探名\",\"intro\":\"公共案情(60~100字)\",\"truth\":\"完整真相与手法复盘(100~180字，可用 **加粗** 标出关键点)\","
+                + "1) 设 1 位贴合题材年代的剧中 DM：`dmName`、`dmPersona`（30~50字，明确说话口吻与性格）、`midEvent`（40~70字，一搜结束时推动解锁剩余私密房间的突发剧情事件）；\n"
+                + "2) 4 个角色里恰好 1 位 isKiller=true，另外 3 位无辜但各有支线黑料；严禁任何角色开局目击“真凶本人作案”；每人都有 `goals`(主线与支线)、`relations`(对另外3人的看法)、`timeline`(3~4条带精确时间点的行踪)、`secret`；\n"
+                + "3) 给出 8 条线索（`clues`）：4 条 `round: 1`（一搜公共现场，分 2 个地点）、4 条 `round: 2`（二搜私密房间，分 2 个带`(私密)`后缀的地点）；\n"
+                + "4) **证物防剧透与烟雾弹分层**：`round: 1` 严禁放真凶核心作案手法铁证，至少 2 条指向无辜者支线黑料的烟雾弹（`isSmokeBomb: true`），恰好 2 条分别带 `unlocksPlace`（值必须与二搜某个 `place` 完全一致）的钥匙线索；`round: 2` 才放锁死真凶的硬核铁证；`detail` 必须是纯客观物理描写，绝不带括号剧透；\n"
+                + "5) 附上 3 道抽象诗意风 1v1 心测意象题（`quiz`，如雨/鸟/花/镜/颜色/声音等隐喻，每题 4 个简短选项 A/B/C/D，绝不写露骨道德情景题）；\n"
+                + "6) 严格只输出一个合法 JSON 对象，不要 markdown 代码块外壳：\n"
+                + "{\"title\":\"剧本名\",\"style\":\"题材标签(4字)\",\"dmName\":\"DM名\",\"dmPersona\":\"DM性格与口吻\",\"midEvent\":\"中场解锁事件\",\"intro\":\"公共案情(60~100字)\",\"truth\":\"完整真相与手法复盘(100~180字，可用 **加粗** 标出关键点)\","
                 + "\"roles\":[{\"roleName\":\"职业·名字\",\"publicBio\":\"公开身份\",\"goals\":\"主线：...\\n支线：...\",\"relations\":\"角色A：...\\n角色B：...\",\"timeline\":\"20:00  ...\\n20:30  ...\",\"secret\":\"私密秘密\",\"isKiller\":true},...共4人],"
-                + "\"clues\":[{\"round\":1,\"place\":\"公共现场\",\"title\":\"证物名\",\"detail\":\"纯客观物理描写\",\"ownerHint\":\"角色短名\"},...共8条]}";
+                + "\"clues\":[{\"round\":1,\"place\":\"公共现场\",\"title\":\"证物名\",\"detail\":\"纯客观物理描写\",\"ownerHint\":\"角色短名\",\"unlocksPlace\":\"若能解锁二搜房间填完整房间名否则留空\",\"isSmokeBomb\":false},...共8条],"
+                + "\"quiz\":[{\"question\":\"抽象诗意意象题\",\"options\":[\"A. ...\",\"B. ...\",\"C. ...\",\"D. ...\"]},...共3题]}";
             turns.Add(u);
 
             string reply = null, err = null;
@@ -729,10 +1162,12 @@ namespace ParaAIChat
         {
             if (jbCur == null) return "（暂未搜出公开证物）";
             StringBuilder sb = new StringBuilder();
+            int cid = 0;
             for (int i = 0; i < jbCur.clues.Count; i++)
             {
                 if (!jbCur.clues[i].found || jbCur.clues[i].hidden) continue;
-                sb.Append("- [").Append(jbCur.clues[i].place).Append("] ")
+                cid++;
+                sb.Append("- [c").Append(cid < 10 ? "0" : "").Append(cid).Append("] [").Append(jbCur.clues[i].place).Append("] ")
                   .Append(jbCur.clues[i].title).Append("：").Append(jbCur.clues[i].detail).Append('\n');
             }
             return sb.Length > 0 ? sb.ToString() : "（暂未搜出公开证物）";
@@ -767,15 +1202,30 @@ namespace ParaAIChat
             if (!string.IsNullOrEmpty(p.role.relations)) sb.Append("你眼中的其他人：\n").Append(p.role.relations).Append("\n");
             sb.Append("你的真实时间线：\n").Append(p.role.timeline).Append("\n");
             sb.Append("你的私密秘密：").Append(p.role.secret).Append("\n");
+            sb.Append("【推理与博弈准则（借鉴开源多智能体剧本杀原则）】\n");
+            sb.Append("- **区分信息来源**：严格区分「本人亲历」「带编号的公开物证（如 [c01]）」「他人转述」与「自己推测」；引用证物时可自然带出编号或证物名，绝不捏造未公开线索，也不把别人的猜测当既定事实。\n");
+            sb.Append("- **不把小秘密当认罪**：承认某项支线行为（如顺手拿东西、隐瞒私事）绝不等于承认杀人；面对追问逐项解释当前焦点，绝不一次性倒光整本时间线。\n");
+            sb.Append("- **单点聚焦发言**：每次发言只盯住 **1 个最核心目的**（回怼最致命质疑 / 推进一条致死因果链 / 抛一个直击漏洞的问题），绝不端水把全场每个人都点评一遍。\n");
+            if (p.suspicionMap.Count > 0 || !string.IsNullOrEmpty(p.topSuspect))
+            {
+                sb.Append("\n【你当前的内心怀疑账本（仅你本人知道）】\n");
+                foreach (KeyValuePair<string, string> kv in p.suspicionMap)
+                    sb.Append("- 对「").Append(kv.Key).Append("」：").Append(kv.Value).Append('\n');
+                if (p.needResponse)
+                    sb.Append("- 警觉：刚才有人把矛头指向了你或戳中了你的痛点，这次务必优先正面回应或巧妙反咬！\n");
+            }
             if (p.role.isKiller)
             {
                 sb.Append("【你的阵营：你是真凶！】\n");
-                sb.Append("玩家心态：你要活到最后躲过投票！绝不轻易认罪自爆！主动藏起/微调关键作案时间，顺着已公开证物巧妙把嫌疑引向有动机的别人；就算被人拿证物逼问，也要冷静找合理借口圆过去或反咬一口。\n");
+                sb.Append("玩家心态：你要活到最后躲过投票！绝不因受到质疑就机械认罪！可以策略性争辩证据解释、隐藏或微调作案时间，**积极抓住无辜者的支线黑料和一搜烟雾弹泼脏水、带偏节奏**；但绝不能篡改已公开的物证原文。\n");
             }
             else
             {
                 sb.Append("【你的阵营：你不是凶手（清白但有小秘密）】\n");
-                sb.Append("玩家心态：虽然你不是凶手，但你也不想被人乱扒出你的私密秘密（被问到会略心虚或解释清楚）；你的目标是结合时间线和证物找出真凶，绝不替真凶背锅！\n");
+                sb.Append("玩家心态与独立逻辑校验：\n");
+                sb.Append("1) **硬事实必怼（严禁无脑跟跳）**：如果任何人（哪怕是玩家）提出的指控**直接违背桌上带编号的公开铁证**或**你亲眼目睹的时间线**，你必须当场指出漏洞并反驳，绝不盲目附和！\n");
+                sb.Append("2) **灰色地带可动摇（保留推理博弈）**：如果对方抓住的是某人的支线黑料、烟雾弹或没有铁证兜底的时间空档来分析，你可以产生怀疑、动摇甚至被说服，不必全知全能。\n");
+                sb.Append("3) **支线护短与主动互撕**：被问到自己的小秘密时会心虚护短或急忙解释；同时不要只被动回应玩家，要结合【你眼中的其他人】和【内心怀疑账本】主动向可疑角色发难，绝不替真凶背锅！\n");
             }
             return sb.ToString();
         }
@@ -847,9 +1297,10 @@ namespace ParaAIChat
             {
                 jbStage = 2;
                 jbSearchRound = 1;
+                jbTurnsSinceDm = 0;
                 jbBusy = false;
                 jbBusyLabel = "";
-                JbAddDmLog("一搜开启", "自我介绍完毕！现在进入【一搜 · 公共现场搜证】，私密房间暂已上锁。你和市民们会轮流搜证，搜到的线索可自行选择「公开」或「悄悄私藏」！");
+                JbAddDmLog("一搜开启", "各位的说辞我都记在心里了。眼下公共现场还留着不少痕迹，私密房间暂时上锁——先去现场翻一翻吧，拿到关键物件就能顺藤摸瓜；翻到东西是甩到桌上还是自己留着，各位自便。");
                 return;
             }
             JbPlayer cur = jbPlayers[jbTurnIdx];
@@ -899,7 +1350,37 @@ namespace ParaAIChat
             JbAdvanceIntroTurn();
         }
 
-        // ================= 阶段 2：分轮搜证（公开/私藏）+ AI 轮流搜证 + DM 解锁二搜 =================
+        // ================= 阶段 2：分轮搜证（公开/私藏）+ 钥匙/事件解锁二搜 + AI 轮流搜证 =================
+        private bool JbIsPlaceUnlocked(string place, int round)
+        {
+            if (round <= 1) return true;
+            if (jbSearchRound >= 2) return true;
+            return !string.IsNullOrEmpty(place) && jbUnlockedPlaces.Contains(place);
+        }
+
+        private void JbMaybeUnlockPlaceByClue(JbClueDef clue, bool published, string finderLabel)
+        {
+            if (clue == null || string.IsNullOrEmpty(clue.unlocksPlace)) return;
+            if (jbSearchRound >= 2 || jbUnlockedPlaces.Contains(clue.unlocksPlace)) return;
+            jbUnlockedPlaces.Add(clue.unlocksPlace);
+            jbApLeft = Mathf.Max(jbApLeft, 1);
+            if (published)
+            {
+                JbAddDmLog("线索解锁",
+                    "不错，凭着刚翻出的《" + clue.title + "》，【" + clue.unlocksPlace + "】的门禁总算有了突破口——现在可以进去搜查了！");
+            }
+            else if (finderLabel == "你")
+            {
+                JbAddLog(true, false, null, "",
+                    "【钥匙解锁】你私下收起了《" + clue.title + "》，顺势拿到了进入「" + clue.unlocksPlace + "」的权限（该私密区已解锁）。");
+            }
+            else
+            {
+                JbAddDmLog("线索解锁",
+                    "看样子" + finderLabel + "方才在现场摸到了些门道，【" + clue.unlocksPlace + "】的门锁不知何时松动了，诸位现在也能进去查探。");
+            }
+        }
+
         private int JbUnfoundCountForRound(int round)
         {
             if (jbCur == null) return 0;
@@ -915,10 +1396,18 @@ namespace ParaAIChat
             JbClueDef found = null;
             for (int i = 0; i < jbCur.clues.Count; i++)
             {
-                if (jbCur.clues[i].place == place && !jbCur.clues[i].found && jbCur.clues[i].round <= jbSearchRound)
+                if (jbCur.clues[i].place == place && !jbCur.clues[i].found && JbIsPlaceUnlocked(jbCur.clues[i].place, jbCur.clues[i].round))
                 { found = jbCur.clues[i]; break; }
             }
-            if (found == null) return;
+            if (found == null)
+            {
+                // 房间里原本的线索已被某位市民提前私藏——不扣行动点，让玩家亲自发现“被人先翻过”的戏内疑点！
+                jbEmptyCheckedPlaces.Add(place);
+                jbModal = 0;
+                JbAddLog(true, false, null, "",
+                    "【搜证 · " + place + "】你仔仔细细翻查了一圈，却什么新线索也没找到——这里似乎有人捷足先登翻动过…");
+                return;
+            }
             jbApLeft--;
             jbPendingClue = found;
             jbModal = 4; // 弹出私密预览：由玩家决定「甩到桌上公开」还是「悄悄私藏」！
@@ -945,6 +1434,7 @@ namespace ParaAIChat
                 clue.hiddenByMe = true;
                 JbAddLog(true, false, null, "", "【搜证 · " + clue.place + "】你翻看了一阵后把东西收了起来，只说没发现什么异常（已私藏，仅你在证物本可见）。");
             }
+            JbMaybeUnlockPlaceByClue(clue, publish, "你");
             StartCoroutine(JbAfterPlayerSearchCo(clue, publish, jbGameGen));
         }
 
@@ -978,7 +1468,7 @@ namespace ParaAIChat
             if (jbCur == null) yield break;
             List<JbClueDef> pool = new List<JbClueDef>();
             for (int i = 0; i < jbCur.clues.Count; i++)
-                if (!jbCur.clues[i].found && jbCur.clues[i].round <= jbSearchRound) pool.Add(jbCur.clues[i]);
+                if (!jbCur.clues[i].found && JbIsPlaceUnlocked(jbCur.clues[i].place, jbCur.clues[i].round)) pool.Add(jbCur.clues[i]);
             if (pool.Count == 0) yield break;
 
             List<JbPlayer> ais = new List<JbPlayer>();
@@ -994,12 +1484,14 @@ namespace ParaAIChat
             JbClueDef pick = pool[UnityEngine.Random.Range(0, pool.Count)];
             pick.found = true;
 
-            // 判断 AI 是否要私藏：真凶搜到指向自己的关键证物时 85% 概率悄悄藏起来！
+            // 判断 AI 是否要私藏：真凶搜到指向自己的关键证物时 85% 概率私藏；无辜者搜到曝光自己支线黑料的烟雾弹时也有 65% 概率私藏，避免“两手空空=必是真凶”！
             string shortRn = searcher.role.roleName.Contains("·")
                 ? searcher.role.roleName.Substring(searcher.role.roleName.IndexOf('·') + 1) : searcher.role.roleName;
             bool hurtsSelf = (!string.IsNullOrEmpty(pick.ownerHint) && shortRn.Contains(pick.ownerHint))
                 || pick.detail.Contains(shortRn);
-            bool aiHide = searcher.role.isKiller && hurtsSelf && (UnityEngine.Random.Range(0, 100) < 85);
+            bool aiHide = false;
+            if (searcher.role.isKiller && hurtsSelf) aiHide = (UnityEngine.Random.Range(0, 100) < 85);
+            else if (!searcher.role.isKiller && hurtsSelf && pick.isSmokeBomb) aiHide = (UnityEngine.Random.Range(0, 100) < 65);
 
             jbBusy = false;
             jbBusyLabel = "";
@@ -1010,6 +1502,7 @@ namespace ParaAIChat
                 pick.hiddenByMe = false;
                 JbAddLog(true, false, null, "",
                     "【市民搜证】" + searcher.role.roleName + "（" + searcher.name + "）去搜查了「" + pick.place + "」，但回来后两手空空，说没找到什么有用的东西…");
+                JbMaybeUnlockPlaceByClue(pick, false, searcher.role.roleName);
             }
             else
             {
@@ -1017,6 +1510,7 @@ namespace ParaAIChat
                 pick.hiddenByMe = false;
                 JbAddLog(true, true, null, "市民搜出",
                     "【" + searcher.role.roleName + " 搜证 · " + pick.place + "】公开了证物《" + pick.title + "》：" + pick.detail);
+                JbMaybeUnlockPlaceByClue(pick, true, searcher.role.roleName);
             }
         }
 
@@ -1024,8 +1518,21 @@ namespace ParaAIChat
         {
             if (jbSearchRound >= 2) yield break;
             jbSearchRound = 2;
+            jbTurnsSinceDm = 0;
+            if (jbCur != null)
+            {
+                for (int i = 0; i < jbCur.clues.Count; i++)
+                    if (jbCur.clues[i].round == 2 && !string.IsNullOrEmpty(jbCur.clues[i].place))
+                        jbUnlockedPlaces.Add(jbCur.clues[i].place);
+            }
             jbApLeft = Mathf.Max(jbApLeft, 2); // 解锁二搜时至少补足 2 点行动点
-            yield return JbDmGuideCo("一搜公共现场已全部搜完，请总结一搜目前的关键矛盾，并正式宣布解锁【二搜 · 私密房间】！", gen);
+            string ev = (jbCur != null && !string.IsNullOrEmpty(jbCur.midEvent))
+                ? jbCur.midEvent
+                : "公共现场已经翻查得差不多，所有原本上锁的私密房间此刻全部开放搜查。";
+            JbAddDmLog("中场事件", ev);
+            yield return new WaitForSecondsRealtime(0.4f);
+            if (gen != jbGameGen) yield break;
+            yield return JbDmGuideCo("刚才发生了中场事件：「" + ev + "」。公共现场已搜查完毕、所有私密房间现已全部开放。请以你的剧中人设用 2~3 句点出目前最尖锐的 1~2 个矛盾，自然催促大家去私密房间深挖！", gen);
         }
 
         private IEnumerator JbReactToClueCo(JbClueDef clue, int gen)
@@ -1075,18 +1582,22 @@ namespace ParaAIChat
             jbBusy = true;
             jbBusyLabel = jbCur.dmName + " 控场梳理中";
 
-            // 统计哪些地点还没搜完
+            // 统计当前已解锁但尚未搜完的地点
             List<string> unsearched = new List<string>();
             for (int i = 0; i < jbCur.clues.Count; i++)
-                if (!jbCur.clues[i].found && !unsearched.Contains(jbCur.clues[i].place))
+                if (!jbCur.clues[i].found && JbIsPlaceUnlocked(jbCur.clues[i].place, jbCur.clues[i].round) && !unsearched.Contains(jbCur.clues[i].place))
                     unsearched.Add(jbCur.clues[i].place);
 
-            string sys = "你是剧本杀《" + jbCur.title + "》里带剧中身份的 DM 主持人【" + jbCur.dmName + "】。\n"
-                + "职责：控场、梳理已浮现的时间线矛盾、点出值得深挖的疑点或未搜地点，让四位玩家有方向地盘案，绝不冷场、绝不瞎聊！\n"
+            string personaLine = !string.IsNullOrEmpty(jbCur.dmPersona)
+                ? ("人设与口吻：" + jbCur.dmPersona + "\n")
+                : "人设与口吻：沉稳干练、带点剧中年代感与悬疑张力，说话像真实入戏的桌游 DM，绝不机械报幕。\n";
+            string sys = "你是剧本杀《" + jbCur.title + "》（" + jbCur.style + "）里带剧中身份的 DM 主持人【" + jbCur.dmName + "】。\n"
+                + personaLine
+                + "职责：控场、梳理已浮现的时间线矛盾、点名施压让沉默/心虚的角色表态，或顺势提醒尚未搜查的已解锁地点，让四位玩家有节奏地盘案，绝不冷场、绝不说机械系统套话！\n"
                 + "铁律：\n"
                 + "1) 全程称呼玩家的剧本角色名（绝不叫现实市民真名）；\n"
                 + "2) **绝对严禁直接剧透真凶是谁或未搜出证物的内容**！只能基于【目前已搜出的公开证物】和【讨论记录】做引导；\n"
-                + "3) 语气干练有沉浸感，控制在 2~3 句话（35~85字），不要加名字前缀。";
+                + "3) 严格贴合你的人设口吻，控制在 2~3 句话（35~90字），不要加名字前缀。";
             List<LlmTurn> turns = new List<LlmTurn>();
             LlmTurn u = new LlmTurn();
             u.role = "user";
@@ -1136,10 +1647,12 @@ namespace ParaAIChat
                 || txt.Contains("探长") || txt.Contains("警官") || txt.Contains("警长") || txt.Contains("主持人")
                 || (jbCur != null && !string.IsNullOrEmpty(jbCur.dmName) && txt.Contains(jbCur.dmName)))
             {
+                jbTurnsSinceDm = 0;
                 StartCoroutine(JbDmGuideCo(txt, jbGameGen));
             }
             else
             {
+                jbTurnsSinceDm++;
                 StartCoroutine(JbRespondDiscussionCo(txt, jbGameGen));
             }
         }
@@ -1190,56 +1703,125 @@ namespace ParaAIChat
             jbBusyLabel = "";
         }
 
+        // 轻量单次副 API 心理怀疑图更新：分析最新发言后，同步更新 3 位 AI 市民的怀疑对象与“是否需立刻抢麦反驳”状态
+        private IEnumerator JbUpdateSuspicionGraphCo(string latestMsg, int gen)
+        {
+            List<JbPlayer> ais = new List<JbPlayer>();
+            for (int i = 0; i < jbPlayers.Count; i++) if (!jbPlayers[i].isMe) ais.Add(jbPlayers[i]);
+            if (ais.Count == 0) yield break;
+
+            StringBuilder rolesSb = new StringBuilder();
+            for (int i = 0; i < ais.Count; i++)
+            {
+                string rn = ais[i].role.roleName;
+                string shortRn = rn.Contains("·") ? rn.Substring(rn.IndexOf('·') + 1) : rn;
+                rolesSb.Append("- idx=").Append(i).Append(" 角色=").Append(shortRn)
+                       .Append(ais[i].role.isKiller ? "（真凶，会想办法甩锅）" : "（无辜，按公开证据判断）").Append('\n');
+            }
+            string sys = "你是剧本杀多智能体心理状态调度器。根据当前公屏讨论与最新发言，为 3 位 AI 角色各自判断：1) 是否被质疑/踩痛脚需要立刻抢麦反驳(needResponse)；2) 当前最怀疑谁(topSuspect，写角色短名)、怀疑度(score: 0~10)与极简理由(reason: 8~18字)。只输出合法 JSON，不要多余文字：{\"states\":[{\"idx\":0,\"needResponse\":true,\"topSuspect\":\"角色名\",\"score\":7,\"reason\":\"理由\"},...]}";
+            string usr = JbBuildSharedBoardContext()
+                + "\n【最新发言】" + MeName + "：" + latestMsg + "\n【待更新的 3 位 AI 角色】\n" + rolesSb.ToString();
+
+            string res = null;
+            yield return LlmAskSub(sys, usr, Mathf.Clamp(SubMaxTokens(), 384, 1024), 0.25f,
+                delegate (string r) { res = r; }, delegate (string e) { });
+            if (gen != jbGameGen || string.IsNullOrEmpty(res)) yield break;
+
+            try
+            {
+                int lb = res.IndexOf('{');
+                int rb = res.LastIndexOf('}');
+                if (lb >= 0 && rb > lb)
+                {
+                    JObject jo = JObject.Parse(res.Substring(lb, rb - lb + 1));
+                    JArray arr = jo["states"] as JArray;
+                    if (arr != null)
+                    {
+                        for (int i = 0; i < arr.Count; i++)
+                        {
+                            int idx = arr[i]["idx"] != null ? (int)arr[i]["idx"] : -1;
+                            if (idx < 0 || idx >= ais.Count) continue;
+                            JbPlayer p = ais[idx];
+                            p.needResponse = arr[i]["needResponse"] != null && (bool)arr[i]["needResponse"];
+                            string ts = arr[i]["topSuspect"] != null ? ((string)arr[i]["topSuspect"]).Trim() : "";
+                            int sc = arr[i]["score"] != null ? Mathf.Clamp((int)arr[i]["score"], 0, 10) : 5;
+                            string rsn = arr[i]["reason"] != null ? ((string)arr[i]["reason"]).Trim() : "";
+                            if (!string.IsNullOrEmpty(ts))
+                            {
+                                p.topSuspect = ts;
+                                p.topSuspicionScore = sc;
+                                p.suspicionMap[ts] = "怀疑度 " + sc + "/10：" + rsn;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
         private IEnumerator JbRespondDiscussionCo(string myMsg, int gen)
         {
             jbBusy = true;
-            // 判断玩家是否点名了某位市民或某个角色名；被点名的必回，再加 1 位补刀/插嘴（总共 1~2 人）
+            jbBusyLabel = "市民们正在暗自盘算反应";
+            yield return JbUpdateSuspicionGraphCo(myMsg, gen);
+            if (gen != jbGameGen) yield break;
+
+            // 心理怀疑图 + 抢麦调度：
+            // 1) 被玩家直接点名 OR 心理判定 needResponse=true（被踩痛脚/质疑）的市民优先抢麦回应；
+            // 2) 若不足 2 人，再挑当前怀疑度最高（冲突最强）的市民补刀插话！
             List<JbPlayer> responders = new List<JbPlayer>();
             for (int i = 0; i < jbPlayers.Count; i++)
             {
                 JbPlayer p = jbPlayers[i];
                 if (p.isMe) continue;
                 string shortRn = p.role.roleName.Contains("·") ? p.role.roleName.Substring(p.role.roleName.IndexOf('·') + 1) : p.role.roleName;
-                if (myMsg.Contains(p.name) || TextMentionsChar(myMsg, p.ch) || myMsg.Contains(shortRn) || myMsg.Contains(p.role.roleName))
+                bool mentioned = myMsg.Contains(p.name) || TextMentionsChar(myMsg, p.ch) || myMsg.Contains(shortRn) || myMsg.Contains(p.role.roleName);
+                if (mentioned || p.needResponse)
                     responders.Add(p);
             }
-            if (responders.Count == 0)
+            if (responders.Count > 2)
             {
-                // 没点名就随机挑 2 位活跃市民接话
-                List<JbPlayer> ais = new List<JbPlayer>();
-                for (int i = 0; i < jbPlayers.Count; i++) if (!jbPlayers[i].isMe) ais.Add(jbPlayers[i]);
-                for (int i = ais.Count - 1; i > 0; i--)
-                {
-                    int j = UnityEngine.Random.Range(0, i + 1);
-                    JbPlayer t = ais[i]; ais[i] = ais[j]; ais[j] = t;
-                }
-                for (int i = 0; i < ais.Count && responders.Count < 2; i++) responders.Add(ais[i]);
+                // 最多 2 人连麦，优先保留怀疑度最高或被直接点名的前两位
+                responders.RemoveRange(2, responders.Count - 2);
             }
-            else if (responders.Count == 1 && UnityEngine.Random.Range(0, 100) < 60)
+            if (responders.Count < 2)
             {
-                // 60% 概率再拉 1 位旁观市民插一嘴
-                List<JbPlayer> others = new List<JbPlayer>();
+                List<JbPlayer> rest = new List<JbPlayer>();
                 for (int i = 0; i < jbPlayers.Count; i++)
-                    if (!jbPlayers[i].isMe && jbPlayers[i] != responders[0]) others.Add(jbPlayers[i]);
-                if (others.Count > 0) responders.Add(others[UnityEngine.Random.Range(0, others.Count)]);
+                    if (!jbPlayers[i].isMe && !responders.Contains(jbPlayers[i])) rest.Add(jbPlayers[i]);
+                rest.Sort(delegate (JbPlayer a, JbPlayer b) { return b.topSuspicionScore.CompareTo(a.topSuspicionScore); });
+                if (responders.Count == 0)
+                {
+                    for (int i = 0; i < rest.Count && responders.Count < 2; i++) responders.Add(rest[i]);
+                }
+                else if (rest.Count > 0 && (rest[0].topSuspicionScore >= 6 || UnityEngine.Random.Range(0, 100) < 65))
+                {
+                    responders.Add(rest[0]);
+                }
             }
 
             for (int k = 0; k < responders.Count; k++)
             {
                 JbPlayer ai = responders[k];
-                jbBusyLabel = ai.name + " 回应中";
+                jbBusyLabel = ai.needResponse ? (ai.name + " 忍不住抢麦反驳中") : (ai.name + " 回应中");
                 string sys = JbBuildPlayerSystemPrompt(ai);
                 List<LlmTurn> turns = new List<LlmTurn>();
                 LlmTurn u = new LlmTurn();
                 u.role = "user";
+                string focusHint = ai.needResponse
+                    ? "你刚才被点名或踩到痛点了！请只聚焦回应这个最关键的质疑（辩解/反驳/巧妙反咬），绝不东拉西扯"
+                    : (k == 1 && !string.IsNullOrEmpty(ai.topSuspect)
+                        ? ("你目前最怀疑【" + ai.topSuspect + "】！请顺势围绕公开证物或时间线直接向【" + ai.topSuspect + "】发难追问")
+                        : "请只聚焦 1 个最核心的推理点或质疑自然接话");
                 u.text = JbBuildSharedBoardContext()
                     + "\n" + MeName + " 刚刚说：「" + myMsg + "」\n"
-                    + "请以你（" + ai.name + "，扮演" + ai.role.roleName + "）的视角自然接话/辩解/追问（1~2 句口语，15~52字，绝不念稿、不加名字前缀、不加句号）：";
+                    + "请以你（" + ai.name + "，扮演" + ai.role.roleName + "）的视角发言：" + focusHint + "（1~2 句口语，18~58字，可自然引用 [c01] 等证物编号，绝不念稿、不加名字前缀、不加句号）：";
                 turns.Add(u);
 
                 string reply = null;
                 yield return JbCallWithRetry(sys, turns, gen, delegate (string r) { reply = r; });
                 if (gen != jbGameGen) yield break;
+                ai.needResponse = false;
                 string ln = JbCleanOneLine(reply, ai.name, "这事儿我觉得还得再核对一下时间线");
                 JbAddLog(false, false, ai, ai.role.roleName, ln);
                 yield return new WaitForSecondsRealtime(0.4f);
@@ -1248,6 +1830,16 @@ namespace ParaAIChat
             jbBusy = false;
             jbBusyLabel = "";
             JbMaybeCompressMemory();
+
+            // 每隔 3 轮戏内盘案，DM 自动入戏插话控场一次（梳理矛盾/点名施压/提示方向）
+            if (jbStage == 2 && jbTurnsSinceDm >= 3)
+            {
+                jbTurnsSinceDm = 0;
+                yield return new WaitForSecondsRealtime(0.45f);
+                if (gen == jbGameGen && jbStage == 2 && !jbBusy)
+                    yield return JbDmGuideCo("", gen);
+                yield break;
+            }
 
             // 随机掉落「皮下闲聊」（22% 概率且至少冷却 3 轮，绝不频繁刷屏）
             if (jbOocCooldown > 0) jbOocCooldown--;
@@ -1735,6 +2327,11 @@ namespace ParaAIChat
                 DrawJbLobby(top, px, pw, fullH, isTab);
                 return;
             }
+            if (jbStage == 5)
+            {
+                DrawJbQuizStage(top, px, pw, fullH, isTab);
+                return;
+            }
             if (!isTab && jbModal > 0)
             {
                 DrawJbModalView(top, px, pw, fullH);
@@ -1804,8 +2401,17 @@ namespace ParaAIChat
                     St(11, (jbStage == 4 && p.role.isKiller) ? WxAcc : (speaking ? WxAcc : WxInk), TextAnchor.MiddleCenter, speaking));
             }
 
-            // 2) 讨论与证物流（支持 Markdown 富文本渲染）
-            float footH = (jbStage == 2 || jbStage == 4) ? 96f : ((jbStage == 3) ? 102f : 60f);
+            // 2) 讨论与证物流（支持 Markdown 富文本渲染；阶段 1 自我介绍 / 阶段 2 盘案 / 阶段 4 赛后复盘输入框均随字数自动叠高）
+            float jbInH = 38f;
+            if (jbStage == 1 && !jbWaitingRead && !jbBusy && jbTurnIdx >= 0 && jbTurnIdx < jbPlayers.Count && jbPlayers[jbTurnIdx].isMe)
+                jbInH = ApCalcAutoInputH(jbInput, leftW - 56f - 46f - 38f, 38f, 96f);
+            else if (jbStage == 2)
+                jbInH = ApCalcAutoInputH(jbInput, leftW - 46f - 54f - 38f, 38f, 96f);
+            else if (jbStage == 4)
+                jbInH = ApCalcAutoInputH(jbInput, leftW - 60f - 34f, 36f, 92f);
+            float footH = (jbStage == 2) ? (58f + jbInH)
+                : ((jbStage == 4) ? (58f + jbInH)
+                : ((jbStage == 3) ? 102f : (22f + jbInH)));
             float feedTop = stripY + stripH + 8f;
             float feedH = PanelRect.y + fullH - feedTop - footH - 16f;
             if (feedH < 90f) feedH = 90f;
@@ -1924,16 +2530,13 @@ namespace ParaAIChat
                     if (myIntro)
                     {
                         float btnW = 56f, skipW = 46f;
-                        Rect inR = new Rect(px, fy + 6f, leftW - btnW - skipW - 12f, 38f);
-                        ApField(inR, 19f, true);
-                        ApGhostTx(new Rect(inR.x + 12f, inR.y, inR.width - 24f, inR.height), "简短自我介绍（藏秘密）…", jbInput);
-                        bool enter = Event.current.type == EventType.KeyDown
-                            && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter);
-                        jbInput = GUI.TextField(new Rect(inR.x + 12f, inR.y + 8f, inR.width - 24f, 22f),
-                            jbInput ?? "", 120, apInput);
-                        ApButton(new Rect(inR.xMax + 6f, fy + 6f, btnW, 38f), "发言", delegate { JbSubmitMyIntro(false); }, true);
-                        ApButton(new Rect(inR.xMax + 6f + btnW + 6f, fy + 6f, skipW, 38f), "跳过", delegate { JbSubmitMyIntro(true); }, false);
-                        if (enter && !string.IsNullOrEmpty(jbInput)) { JbSubmitMyIntro(false); Event.current.Use(); }
+                        Rect inR = new Rect(px, fy + 6f, leftW - btnW - skipW - 12f, jbInH);
+                        bool enter;
+                        ApDrawAutoInput(inR, "jbin1", ref jbInput, "简短自我介绍（藏秘密）…", 300, 38f, !string.IsNullOrEmpty(jbInput), out enter);
+                        float bY = fy + 6f + jbInH - 38f;
+                        ApButton(new Rect(inR.xMax + 6f, bY, btnW, 38f), "发言", delegate { JbSubmitMyIntro(false); }, true);
+                        ApButton(new Rect(inR.xMax + 6f + btnW + 6f, bY, skipW, 38f), "跳过", delegate { JbSubmitMyIntro(true); }, false);
+                        if (enter && !string.IsNullOrEmpty(jbInput)) JbSubmitMyIntro(false);
                     }
                     else
                     {
@@ -1965,7 +2568,7 @@ namespace ParaAIChat
                 }, false);
                 ApButton(new Rect(px + (w4 + 6f) * 2f, fy, w4, 28f), "DM控场", delegate
                 {
-                    if (!jbBusy) StartCoroutine(JbDmGuideCo("", jbGameGen));
+                    if (!jbBusy) { jbTurnsSinceDm = 0; StartCoroutine(JbDmGuideCo("", jbGameGen)); }
                 }, !jbBusy);
                 ApButton(new Rect(px + (w4 + 6f) * 3f, fy, w4, 28f), "去指凶", delegate
                 {
@@ -1979,23 +2582,19 @@ namespace ParaAIChat
                 float iy = fy + 36f;
                 float oocW = 46f;
                 float btnW = 54f;
-                Rect oocR = new Rect(px, iy + 2f, oocW, 34f);
+                Rect oocR = new Rect(px, iy + jbInH - 36f, oocW, 34f);
                 ApFill(oocR, 17f, jbOocMode
                     ? new Color(WxAcc.r, WxAcc.g, WxAcc.b, darkMode ? 0.28f : 0.18f)
                     : (darkMode ? new Color(1f, 1f, 1f, 0.10f) : new Color(0f, 0f, 0f, 0.06f)));
                 GUI.Label(oocR, jbOocMode ? "皮下" : "戏内", St(11, jbOocMode ? WxAcc : WxSub, TextAnchor.MiddleCenter, true));
                 if (GUI.Button(oocR, GUIContent.none, GUIStyle.none)) jbOocMode = !jbOocMode;
 
-                Rect inR = new Rect(oocR.xMax + 6f, iy, leftW - oocW - btnW - 12f, 38f);
-                ApField(inR, 19f, true);
-                ApGhostTx(new Rect(inR.x + 12f, inR.y, inR.width - 24f, inR.height),
-                    jbOocMode ? "皮下闲聊一句…" : "点名质问角色或问探长…", jbInput);
-                bool enter = Event.current.type == EventType.KeyDown
-                    && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter);
-                jbInput = GUI.TextField(new Rect(inR.x + 12f, inR.y + 8f, inR.width - 24f, 22f),
-                    jbInput ?? "", 160, apInput);
-                ApButton(new Rect(inR.xMax + 6f, iy, btnW, 38f), "发言", delegate { JbSubmitDiscussion(); }, !jbBusy);
-                if (enter && !jbBusy && !string.IsNullOrEmpty(jbInput)) { JbSubmitDiscussion(); Event.current.Use(); }
+                Rect inR = new Rect(oocR.xMax + 6f, iy, leftW - oocW - btnW - 12f, jbInH);
+                bool enter;
+                ApDrawAutoInput(inR, "jbin2", ref jbInput,
+                    jbOocMode ? "皮下闲聊一句…" : "点名质问角色或问探长…", 400, 38f, !jbBusy && !string.IsNullOrEmpty(jbInput), out enter);
+                ApButton(new Rect(inR.xMax + 6f, iy + jbInH - 38f, btnW, 38f), "发言", delegate { JbSubmitDiscussion(); }, !jbBusy);
+                if (enter && !jbBusy && !string.IsNullOrEmpty(jbInput)) JbSubmitDiscussion();
             }
             else if (jbStage == 3)
             {
@@ -2028,22 +2627,34 @@ namespace ParaAIChat
             else if (jbStage == 4)
             {
                 float btnW = 60f;
-                Rect inR = new Rect(px, fy + 2f, leftW - btnW - 8f, 36f);
-                ApField(inR, 18f, true);
-                ApGhostTx(new Rect(inR.x + 12f, inR.y, inR.width - 24f, inR.height), "赛后复盘吐槽，市民会接茬…", jbInput);
-                bool enter = Event.current.type == EventType.KeyDown
-                    && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter);
-                jbInput = GUI.TextField(new Rect(inR.x + 12f, inR.y + 7f, inR.width - 24f, 22f),
-                    jbInput ?? "", 100, apInput);
-                ApButton(new Rect(inR.xMax + 8f, fy + 2f, btnW, 36f), "发送", delegate { JbSubmitAfterChat(); }, !jbBusy);
-                if (enter && !jbBusy && !string.IsNullOrEmpty(jbInput)) { JbSubmitAfterChat(); Event.current.Use(); }
+                Rect inR = new Rect(px, fy + 2f, leftW - btnW - 8f, jbInH);
+                bool enter;
+                ApDrawAutoInput(inR, "jbin4", ref jbInput, "赛后复盘吐槽，市民会接茬…", 300, 36f, !jbBusy && !string.IsNullOrEmpty(jbInput), out enter);
+                ApButton(new Rect(inR.xMax + 8f, fy + 2f + jbInH - 36f, btnW, 36f), "发送", delegate { JbSubmitAfterChat(); }, !jbBusy);
+                if (enter && !jbBusy && !string.IsNullOrEmpty(jbInput)) JbSubmitAfterChat();
 
-                float w3 = (leftW - 12f) / 3f;
-                ApButton(new Rect(px, fy + 44f, w3, 38f),
+                float actRowY = fy + jbInH + 8f;
+                JbPlayer meP = JbMe();
+                bool hasQuizArc = meP != null && !string.IsNullOrEmpty(meP.dmReason);
+                int btnCnt = hasQuizArc ? 4 : 3;
+                float bw4 = (leftW - 6f * (btnCnt - 1)) / btnCnt;
+                int bIdx = 0;
+                ApButton(new Rect(px + (bw4 + 6f) * (bIdx++), actRowY, bw4, 38f),
                     jbBusy ? "回复中…" : (jbAfterTalkDone ? "再听复盘" : "听市民复盘"),
                     delegate { if (!jbBusy) StartCoroutine(JbAfterTalkCo("", jbGameGen)); }, !jbBusy && !jbAfterTalkDone);
+                if (hasQuizArc)
+                {
+                    ApButton(new Rect(px + (bw4 + 6f) * (bIdx++), actRowY, bw4, 38f),
+                        jbModal == 5 ? "收起档案" : "心测档案",
+                        delegate
+                        {
+                            jbModal = (jbModal == 5) ? 0 : 5;
+                            jbModalScroll = Vector2.zero;
+                            jbSideScroll = Vector2.zero;
+                        }, false);
+                }
                 string mLbl = jbMemoBusy ? "写入中…" : (jbMemoSaved ? "已写入 ✓" : "写入记忆");
-                ApButton(new Rect(px + w3 + 6f, fy + 44f, w3, 38f), mLbl, delegate
+                ApButton(new Rect(px + (bw4 + 6f) * (bIdx++), actRowY, bw4, 38f), mLbl, delegate
                 {
                     if (jbMemoBusy || jbMemoSaved) return;
                     jbMemoBusy = true;
@@ -2058,7 +2669,7 @@ namespace ParaAIChat
                         else jbErr = msg;
                     }));
                 }, false);
-                ApButton(new Rect(px + (w3 + 6f) * 2f, fy + 44f, w3, 38f), "再来一局", delegate { JbResetToLobby(); }, true);
+                ApButton(new Rect(px + (bw4 + 6f) * (bIdx++), actRowY, bw4, 38f), "再来一局", delegate { JbResetToLobby(); }, true);
             }
 
             // 4) 平板右侧常驻副屏：一边看 Markdown 剧本/证物/搜证，一边在左侧盘案！
@@ -2072,12 +2683,16 @@ namespace ParaAIChat
 
                 ApSeg(new Rect(rightX, sideTop, rightW, 30f),
                     new string[] { "我的剧本", "证物(" + foundCnt + ")", (jbSearchRound == 1 ? "一搜(" : "二搜(") + jbApLeft + ")" },
-                    jbSideTab, delegate (int idx) { jbSideTab = idx; jbSideScroll = Vector2.zero; });
+                    jbSideTab, delegate (int idx) { jbModal = (jbModal == 5) ? 0 : jbModal; jbSideTab = idx; jbSideScroll = Vector2.zero; });
 
                 Rect sideView = new Rect(rightX, sideTop + 38f, rightW, Mathf.Max(120f, sideH - 38f));
                 if (jbModal == 4 && jbPendingClue != null)
                 {
                     DrawJbPendingCluePanel(sideView);
+                }
+                else if (jbModal == 5 && jbStage == 4)
+                {
+                    DrawJbQuizArchivePanel(sideView, ref jbSideScroll, "jbside5");
                 }
                 else
                 {
@@ -2092,10 +2707,12 @@ namespace ParaAIChat
         {
             string title = (jbModal == 1) ? "我的专属剧本"
                 : (jbModal == 2 ? "证物本"
-                : (jbModal == 3 ? ("选择搜证地点 · " + (jbSearchRound == 1 ? "一搜" : "二搜")) : "发现一条新证物"));
+                : (jbModal == 3 ? ("选择搜证地点 · " + (jbSearchRound == 1 ? "一搜" : "二搜"))
+                : (jbModal == 5 ? "赛后揭秘 · 全员心测档案" : "发现一条新证物")));
             string sub = (jbModal == 1) ? "仅你本人可见 · 记得藏好秘密"
                 : (jbModal == 2 ? "公开证物全员可见 · 私藏证物仅你可见"
-                : (jbModal == 3 ? ("剩余行动点：" + jbApLeft + " · 搜完后市民也会行动") : "目前仅你一人看见 · 请决定去留"));
+                : (jbModal == 3 ? ("剩余行动点：" + jbApLeft + " · 搜完后市民也会行动")
+                : (jbModal == 5 ? "真相已大白 · 偷看大家开场私密答卷与 DM 判词" : "目前仅你一人看见 · 请决定去留")));
             ApBack(top + 6f, title, sub, delegate
             {
                 if (jbModal == 4) JbResolvePendingClue(true);
@@ -2107,8 +2724,279 @@ namespace ParaAIChat
             Rect view = new Rect(px, viewTop, pw, viewH);
             if (jbModal == 4 && jbPendingClue != null)
                 DrawJbPendingCluePanel(view);
+            else if (jbModal == 5 && jbStage == 4)
+                DrawJbQuizArchivePanel(view, ref jbModalScroll, "jbmod5");
             else
                 DrawJbSubPanelBody(jbModal, view, ref jbModalScroll, "jbmod");
+        }
+
+        // ================= 阶段 5：1v1 私密心测小黑屋 & 私密递本 =================
+        private void DrawJbQuizStage(float top, float px, float pw, float fullH, bool isTab)
+        {
+            string dmTitle = (jbCur != null && !string.IsNullOrEmpty(jbCur.dmName)) ? jbCur.dmName : "主理警探";
+            ApBack(top + 6f, "私密心测 · " + dmTitle,
+                jbQuizAssigned ? "DM 私密递本 · 仅你本人可见（公屏绝不泄露）" : "1v1 独立小黑屋 · 答案与判词绝不公开",
+                delegate { JbResetToLobby(); });
+            float usedR = DrawJbWindowControls(top, px + pw);
+            if (!jbBusy && !jbQuizAssigned)
+            {
+                float skipW = 70f;
+                Rect skR = new Rect(px + pw - usedR - skipW, top + 10f, skipW, 26f);
+                ApFill(skR, 13f, darkMode ? new Color(1f, 1f, 1f, 0.10f) : new Color(0f, 0f, 0f, 0.06f));
+                GUI.Label(skR, "跳过心测", St(10, WxSub, TextAnchor.MiddleCenter, true));
+                if (GUI.Button(skR, GUIContent.none, GUIStyle.none))
+                {
+                    JbAssignRolesRandomAndEnter(jbQuizPickedCitizens);
+                    return;
+                }
+            }
+
+            float viewTop = top + 60f;
+            float viewH = Mathf.Max(160f, PanelRect.y + fullH - viewTop - 16f);
+
+            if (jbBusy)
+            {
+                float bw = isTab ? Mathf.Min(pw, 560f) : pw;
+                float bx = px + Mathf.Floor((pw - bw) * 0.5f);
+                float by = viewTop + Mathf.Max(28f, Mathf.Floor((viewH - 140f) * 0.35f));
+                ApCard(new Rect(bx, by, bw, 138f));
+                GUI.Label(new Rect(bx + 16f, by + 20f, bw - 32f, 24f),
+                    "🔒 私密心测暗箱匹配中…", St(15, WxAcc, TextAnchor.MiddleCenter, true));
+                GUI.Label(new Rect(bx + 16f, by + 54f, bw - 32f, 22f),
+                    string.IsNullOrEmpty(jbBusyLabel) ? (dmTitle + " 正在核对全员答卷") : (jbBusyLabel + "…"),
+                    St(12, WxInk, TextAnchor.MiddleCenter, false));
+                GUI.Label(new Rect(bx + 16f, by + 84f, bw - 32f, 20f),
+                    "三位市民在各自小黑屋独立作答，彼此绝不互通答案",
+                    St(11, WxSub, TextAnchor.MiddleCenter, false));
+                return;
+            }
+
+            // 平板模式下左右双栏铺满（左栏：剧本氛围档案 + 已记录潜意识碎片；右栏：当前题目 2x2 选项 / 私密递本）
+            float colGap = 16f;
+            float leftW = isTab ? Mathf.Floor((pw - colGap) * 0.38f) : 0f;
+            float rightX = isTab ? (px + leftW + colGap) : px;
+            float rightW = isTab ? (pw - leftW - colGap) : pw;
+
+            if (isTab && jbCur != null)
+            {
+                Rect lView = new Rect(px, viewTop, leftW, viewH);
+                float lcw = leftW - 8f;
+                string dmIntro = !string.IsNullOrEmpty(jbCur.dmPersona)
+                    ? jbCur.dmPersona
+                    : "负责今晚案件的剧本主持，凭直觉与微表情为四位客人暗箱分本。";
+                string card1Md = "**《" + jbCur.title + "》** · " + jbCur.style + "\n\n" + jbCur.intro + "\n\n---\n### " + dmTitle + "\n> " + dmIntro;
+                float h1 = Mathf.Max(140f, JbCalcMdHeight(card1Md, lcw - 28f, 13) + 46f);
+
+                StringBuilder fragSb = new StringBuilder();
+                if (jbMyQuizAnswers.Count == 0)
+                {
+                    fragSb.Append("> 尚未落笔。请凭第一直觉回应右侧提问，答案仅用于暗箱匹配角色，全程严格保密。");
+                }
+                else
+                {
+                    for (int i = 0; i < jbMyQuizAnswers.Count; i++)
+                    {
+                        if (i > 0) fragSb.Append("\n\n");
+                        fragSb.Append("- ").Append(jbMyQuizAnswers[i]);
+                    }
+                }
+                string fragMd = fragSb.ToString();
+                float h2 = Mathf.Max(92f, JbCalcMdHeight(fragMd, lcw - 28f, 13) + 42f);
+                float lch = h1 + h2 + 24f;
+
+                GUI.BeginScrollView(lView, Vector2.zero, new Rect(0f, 0f, lcw, Mathf.Max(viewH, lch)), false, false, GUIStyle.none, GUIStyle.none);
+                ApCard(new Rect(0f, 4f, lcw, h1));
+                GUI.Label(new Rect(14f, 14f, lcw - 28f, 20f), "🔒 小黑屋档案 · 严格保密", St(12, WxAcc, TextAnchor.MiddleLeft, true));
+                JbDrawMd(new Rect(14f, 38f, lcw - 28f, h1 - 44f), card1Md, 13, WxInk);
+
+                float fy2 = h1 + 14f;
+                ApCard(new Rect(0f, fy2, lcw, h2));
+                GUI.Label(new Rect(14f, fy2 + 10f, lcw - 28f, 20f),
+                    "已记录的潜意识碎片（" + jbMyQuizAnswers.Count + "/3）", St(12, WxAcc, TextAnchor.MiddleLeft, true));
+                JbDrawMd(new Rect(14f, fy2 + 34f, lcw - 28f, h2 - 40f), fragMd, 13, WxInk);
+                GUI.EndScrollView();
+            }
+
+            Rect view = new Rect(rightX, viewTop, rightW, viewH);
+            float cw = rightW - 8f;
+
+            if (jbQuizAssigned)
+            {
+                JbPlayer me = JbMe();
+                if (me == null || me.role == null) return;
+                string reasonMd = "> " + (me.dmReason ?? "").Replace("\n", "\n> ");
+                string bioMd = "**" + me.role.roleName + "**\n\n" + me.role.publicBio;
+                float bioH = JbCalcMdHeight(bioMd, cw - 32f, 14);
+                float rsnH = JbCalcMdHeight(reasonMd, cw - 32f, 14);
+                float envH = Mathf.Max(180f, bioH + rsnH + 116f);
+                float ch = envH + 96f;
+
+                jbQuizScroll = DragScroll("jbquiz_done", view, jbQuizScroll, ch);
+                jbQuizScroll = GUI.BeginScrollView(view, jbQuizScroll, new Rect(0f, 0f, cw, Mathf.Max(viewH, ch)), false, false, GUIStyle.none, GUIStyle.none);
+
+                float y = isTab ? Mathf.Max(8f, Mathf.Floor((viewH - ch) * 0.28f)) : 8f;
+                ApCard(new Rect(0f, y, cw, envH));
+                Rect pillR = new Rect(16f, y + 14f, 190f, 22f);
+                ApFill(pillR, 11f, new Color(WxAcc.r, WxAcc.g, WxAcc.b, darkMode ? 0.22f : 0.14f));
+                GUI.Label(pillR, "🔒 私密递本 · 仅你本人可见", St(11, WxAcc, TextAnchor.MiddleCenter, true));
+
+                GUI.Label(new Rect(16f, y + 46f, cw - 32f, 20f), dmTitle + " 压低声音把这本剧本推到你面前：", apSub);
+                JbDrawMd(new Rect(16f, y + 70f, cw - 32f, bioH + 4f), bioMd, 14, WxInk);
+                JbDrawMd(new Rect(16f, y + 82f + bioH, cw - 32f, rsnH + 8f), reasonMd, 14, WxInk);
+                y += envH + 14f;
+
+                ApButton(new Rect(0f, y, cw, 44f), "收下剧本 · 回到大厅入座", delegate
+                {
+                    JbEnterTableAfterAssign();
+                }, true);
+                GUIStyle hTip = St(11, WxSub, TextAnchor.UpperCenter, false);
+                hTip.wordWrap = true;
+                GUI.Label(new Rect(4f, y + 50f, cw - 8f, 34f),
+                    "提示：入座后公屏只会公布角色名单，绝不公开你的心测答案和 DM 判词（破案后可去赛后复盘偷看全员档案）。", hTip);
+
+                GUI.EndScrollView();
+                return;
+            }
+
+            List<JbQuizQ> qs = JbGetScriptQuiz(jbCur);
+            int idx = Mathf.Clamp(jbQuizStep, 0, Mathf.Max(0, qs.Count - 1));
+            JbQuizQ curQ = qs[idx];
+
+            GUIStyle qSt = St(isTab ? 15 : 14, WxInk, TextAnchor.UpperLeft, true);
+            qSt.wordWrap = true;
+            float qH = Mathf.Max(22f, qSt.CalcHeight(new GUIContent(curQ.question), cw - 32f) + 4f);
+            float headerCardH = qH + 52f;
+
+            GUIStyle optSt = St(13, WxInk, TextAnchor.MiddleLeft, false);
+            optSt.wordWrap = true;
+            bool useGrid2 = isTab && curQ.options.Length == 4 && cw >= 380f;
+            float gridGap = 10f;
+            float cellW = useGrid2 ? Mathf.Floor((cw - gridGap) * 0.5f) : cw;
+            float[] optHs = new float[curQ.options.Length];
+            float optsTotalH = 0f;
+            if (useGrid2)
+            {
+                for (int r = 0; r < 2; r++)
+                {
+                    int i0 = r * 2, i1 = r * 2 + 1;
+                    float rh0 = Mathf.Max(68f, optSt.CalcHeight(new GUIContent(curQ.options[i0]), cellW - 28f) + 26f);
+                    float rh1 = Mathf.Max(68f, optSt.CalcHeight(new GUIContent(curQ.options[i1]), cellW - 28f) + 26f);
+                    float rh = Mathf.Max(rh0, rh1);
+                    optHs[i0] = rh;
+                    optHs[i1] = rh;
+                    optsTotalH += rh + gridGap;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < curQ.options.Length; i++)
+                {
+                    optHs[i] = Mathf.Max(44f, optSt.CalcHeight(new GUIContent(curQ.options[i]), cw - 28f) + 18f);
+                    optsTotalH += optHs[i] + 8f;
+                }
+            }
+            float chQ = headerCardH + optsTotalH + 92f;
+
+            jbQuizScroll = DragScroll("jbquiz_q", view, jbQuizScroll, chQ);
+            jbQuizScroll = GUI.BeginScrollView(view, jbQuizScroll, new Rect(0f, 0f, cw, Mathf.Max(viewH, chQ)), false, false, GUIStyle.none, GUIStyle.none);
+
+            float qy = isTab ? Mathf.Max(6f, Mathf.Floor((viewH - chQ) * 0.22f)) : 6f;
+            ApCard(new Rect(0f, qy, cw, headerCardH));
+            GUI.Label(new Rect(16f, qy + 12f, cw - 120f, 20f),
+                dmTitle + " 单独向你提问", St(12, WxAcc, TextAnchor.MiddleLeft, true));
+            GUI.Label(new Rect(cw - 104f, qy + 12f, 88f, 20f),
+                "第 " + (idx + 1) + " / " + qs.Count + " 题", St(11, WxSub, TextAnchor.MiddleRight, true));
+            GUI.Label(new Rect(16f, qy + 38f, cw - 32f, qH), curQ.question, qSt);
+            qy += headerCardH + 14f;
+
+            if (useGrid2)
+            {
+                for (int r = 0; r < 2; r++)
+                {
+                    float rowH = optHs[r * 2];
+                    for (int c = 0; c < 2; c++)
+                    {
+                        int oi = r * 2 + c;
+                        string optTxt = curQ.options[oi];
+                        float ox = c * (cellW + gridGap);
+                        Rect or = new Rect(ox, qy, cellW, rowH);
+                        ApFill(new Rect(or.x - 1f, or.y - 1f, or.width + 2f, or.height + 2f), 13f, WxLine);
+                        ApFill(or, 12f, WxFloat);
+                        GUI.Label(new Rect(ox + 14f, qy + 8f, cellW - 28f, rowH - 16f), optTxt, optSt);
+                        if (GUI.Button(or, GUIContent.none, GUIStyle.none))
+                        {
+                            JbSubmitMyQuizAnswer(optTxt);
+                            break;
+                        }
+                    }
+                    qy += rowH + gridGap;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < curQ.options.Length; i++)
+                {
+                    string optTxt = curQ.options[i];
+                    Rect or = new Rect(0f, qy, cw, optHs[i]);
+                    ApFill(new Rect(or.x - 1f, or.y - 1f, or.width + 2f, or.height + 2f), 13f, WxLine);
+                    ApFill(or, 12f, WxFloat);
+                    GUI.Label(new Rect(14f, qy + 6f, cw - 28f, optHs[i] - 12f), optTxt, optSt);
+                    if (GUI.Button(or, GUIContent.none, GUIStyle.none))
+                    {
+                        JbSubmitMyQuizAnswer(optTxt);
+                        break;
+                    }
+                    qy += optHs[i] + 8f;
+                }
+            }
+
+            qy += 6f;
+            GUI.Label(new Rect(2f, qy, cw - 4f, 18f), "也可以不按选项，直接对 " + dmTitle + " 说出你的真实想法：", apGroup);
+            qy += 22f;
+            float sendW = 68f;
+            Rect inR = new Rect(0f, qy, cw - sendW - 8f, 38f);
+            ApField(inR, 19f, true);
+            ApGhostTx(new Rect(inR.x + 12f, inR.y, inR.width - 24f, inR.height), "自由回答一句…", jbQuizCustomInput);
+            bool enter = Event.current.type == EventType.KeyDown
+                && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter);
+            jbQuizCustomInput = GUI.TextField(new Rect(inR.x + 12f, inR.y + 8f, inR.width - 24f, 22f),
+                jbQuizCustomInput ?? "", 120, apInput);
+            ApButton(new Rect(inR.xMax + 8f, qy, sendW, 38f), "提交", delegate { JbSubmitMyQuizAnswer(jbQuizCustomInput); }, true);
+            if (enter && !string.IsNullOrEmpty(jbQuizCustomInput)) { JbSubmitMyQuizAnswer(jbQuizCustomInput); Event.current.Use(); }
+
+            GUI.EndScrollView();
+        }
+
+        // 赛后揭秘：展示全员私密心测答卷与 DM 的私密分角判词（仅 Stage 4 解锁）
+        private void DrawJbQuizArchivePanel(Rect view, ref Vector2 scroll, string dragKey)
+        {
+            float cw = view.width - 8f;
+            float ch = 12f;
+            float[] hs = new float[jbPlayers.Count];
+            for (int i = 0; i < jbPlayers.Count; i++)
+            {
+                JbPlayer p = jbPlayers[i];
+                string body = "**私密心测答卷**\n" + (string.IsNullOrEmpty(p.quizAnswers) ? "（无记录）" : p.quizAnswers)
+                    + "\n\n**DM 私密判词**\n> " + (string.IsNullOrEmpty(p.dmReason) ? "（随机分角）" : p.dmReason).Replace("\n", "\n> ");
+                hs[i] = Mathf.Max(84f, JbCalcMdHeight(body, cw - 28f, 13) + 42f);
+                ch += hs[i] + 10f;
+            }
+            scroll = DragScroll(dragKey, view, scroll, ch);
+            scroll = GUI.BeginScrollView(view, scroll, new Rect(0f, 0f, cw, Mathf.Max(view.height, ch)), false, false, GUIStyle.none, GUIStyle.none);
+            float y = 4f;
+            for (int i = 0; i < jbPlayers.Count; i++)
+            {
+                JbPlayer p = jbPlayers[i];
+                ApCard(new Rect(0f, y, cw, hs[i]));
+                string head = p.name + "  →  " + p.role.roleName + (p.role.isKiller ? " [真凶]" : "");
+                GUI.Label(new Rect(14f, y + 8f, cw - 28f, 20f), head,
+                    St(13, p.role.isKiller ? new Color(0.92f, 0.28f, 0.34f, 1f) : WxAcc, TextAnchor.MiddleLeft, true));
+                string body = "**私密心测答卷**\n" + (string.IsNullOrEmpty(p.quizAnswers) ? "（无记录）" : p.quizAnswers)
+                    + "\n\n**DM 私密判词**\n> " + (string.IsNullOrEmpty(p.dmReason) ? "（随机分角）" : p.dmReason).Replace("\n", "\n> ");
+                JbDrawMd(new Rect(14f, y + 32f, cw - 28f, hs[i] - 36f), body, 13, WxInk);
+                y += hs[i] + 10f;
+            }
+            GUI.EndScrollView();
         }
 
         private void DrawJbPendingCluePanel(Rect view)
@@ -2210,11 +3098,21 @@ namespace ParaAIChat
                 else
                 {
                     float y = 4f;
+                    int pubCid = 0;
                     for (int i = 0; i < visible.Count; i++)
                     {
                         JbClueDef cl = visible[i];
                         ApCard(new Rect(0f, y, cw, hs[i]));
-                        string prefix = cl.hiddenByMe ? "[私藏·仅你可见] " : ("[" + cl.place + "] ");
+                        string prefix;
+                        if (cl.hiddenByMe)
+                        {
+                            prefix = "[私藏·仅你可见] ";
+                        }
+                        else
+                        {
+                            pubCid++;
+                            prefix = "[c" + (pubCid < 10 ? "0" : "") + pubCid + "] [" + cl.place + "] ";
+                        }
                         GUI.Label(new Rect(14f, y + 8f, cw - 28f, 20f),
                             prefix + cl.title, St(13, WxAcc, TextAnchor.MiddleLeft, true));
                         JbDrawMd(new Rect(14f, y + 30f, cw - 28f, hs[i] - (cl.hiddenByMe ? 64f : 34f)), cl.detail, 13, WxInk);
@@ -2245,12 +3143,12 @@ namespace ParaAIChat
                     else { if (!r1Places.Contains(pl)) r1Places.Add(pl); }
                 }
 
-                float ch = 30f + r1Places.Count * 62f + (r2Places.Count > 0 ? (68f + r2Places.Count * 62f) : 0f) + 20f;
+                float ch = 30f + r1Places.Count * 62f + (r2Places.Count > 0 ? (34f + r2Places.Count * 62f) : 0f) + 20f;
                 scroll = DragScroll(dragKey + "3", view, scroll, ch);
                 scroll = GUI.BeginScrollView(view, scroll, new Rect(0f, 0f, cw, Mathf.Max(view.height, ch)), false, false, GUIStyle.none, GUIStyle.none);
 
                 float y = 4f;
-                Action<string, List<string>, bool> drawGroup = delegate (string header, List<string> list, bool locked)
+                Action<string, List<string>, int> drawGroup = delegate (string header, List<string> list, int roundNum)
                 {
                     if (list.Count == 0) return;
                     GUI.Label(new Rect(2f, y, cw - 4f, 20f), header, apGroup);
@@ -2258,48 +3156,40 @@ namespace ParaAIChat
                     for (int i = 0; i < list.Count; i++)
                     {
                         string pl = list[i];
-                        int leftCnt = 0, totalCnt = 0;
+                        bool locked = !JbIsPlaceUnlocked(pl, roundNum);
+                        int unfoundCnt = 0;
+                        bool hasAiHidden = false;
                         for (int k = 0; k < jbCur.clues.Count; k++)
                         {
                             if (jbCur.clues[k].place == pl)
                             {
-                                totalCnt++;
-                                if (!jbCur.clues[k].found) leftCnt++;
+                                if (!jbCur.clues[k].found) unfoundCnt++;
+                                else if (jbCur.clues[k].hidden && !jbCur.clues[k].hiddenByMe) hasAiHidden = true;
                             }
                         }
+                        // 绝不暴露精确剩余条数，也不因 AI 私藏立刻显示“此地已搜空”（只有全公开完或玩家亲自翻查确认空了才变灰）
+                        bool showEmpty = (unfoundCnt == 0) && (!hasAiHidden || jbEmptyCheckedPlaces.Contains(pl));
                         Rect rr = new Rect(0f, y, cw, 54f);
                         ApCard(rr);
+                        string titleTxt = locked ? ("🔒 " + pl) : ((roundNum == 2 && jbSearchRound < 2) ? ("🔓 " + pl) : pl);
                         GUI.Label(new Rect(14f, y + 8f, cw - 98f, 20f),
-                            locked ? ("🔒 " + pl) : pl, St(13, locked ? WxSub : WxInk, TextAnchor.MiddleLeft, true));
-                        GUI.Label(new Rect(14f, y + 29f, cw - 98f, 16f),
-                            locked ? "需完成一搜后由 DM 解锁进入"
-                            : (leftCnt > 0 ? ("还有 " + leftCnt + "/" + totalCnt + " 条未搜线索") : "此地已搜空"), apSub);
+                            titleTxt, St(13, locked ? WxSub : WxInk, TextAnchor.MiddleLeft, true));
+                        string subTxt = locked
+                            ? "需在一搜找到对应钥匙，或搜完公共区触发事件解锁"
+                            : (showEmpty
+                                ? "此地已搜空"
+                                : (((roundNum == 2 && jbSearchRound < 2) ? "已凭线索解锁 · " : "") + "仍有角落可继续翻查"));
+                        GUI.Label(new Rect(14f, y + 29f, cw - 98f, 16f), subTxt, apSub);
                         ApButton(new Rect(cw - 80f, y + 11f, 68f, 32f),
-                            locked ? "未解锁" : (leftCnt > 0 ? "搜查" : "已空"),
-                            delegate { if (!locked && leftCnt > 0 && !jbBusy) JbSearchClueAt(pl); }, !locked && leftCnt > 0 && jbApLeft > 0 && !jbBusy);
+                            locked ? "未解锁" : (showEmpty ? "已空" : "搜查"),
+                            delegate { if (!locked && !showEmpty && !jbBusy) JbSearchClueAt(pl); }, !locked && !showEmpty && jbApLeft > 0 && !jbBusy);
                         y += 62f;
                     }
                     y += 6f;
                 };
 
-                drawGroup("一搜 · 案发现场与公共区", r1Places, false);
-                if (jbSearchRound == 1 && r2Places.Count > 0)
-                {
-                    int r1Done = 0;
-                    for (int i = 0; i < jbCur.clues.Count; i++)
-                        if (jbCur.clues[i].round == 1 && jbCur.clues[i].found) r1Done++;
-                    if (r1Done >= 2)
-                    {
-                        ApButton(new Rect(0f, y, cw, 34f), "一搜线索已够 · 请 DM 解锁二搜私密区", delegate
-                        {
-                            if (jbBusy) return;
-                            jbModal = 0;
-                            StartCoroutine(JbDmUnlockRound2Co(jbGameGen));
-                        }, !jbBusy);
-                        y += 42f;
-                    }
-                }
-                drawGroup("二搜 · 私密房间与随身物", r2Places, jbSearchRound < 2);
+                drawGroup("一搜 · 案发现场与公共区", r1Places, 1);
+                drawGroup("二搜 · 私密房间与随身物", r2Places, 2);
                 GUI.EndScrollView();
             }
         }
@@ -2337,6 +3227,12 @@ namespace ParaAIChat
                 y += 22f;
                 ApSeg(new Rect(0f, y, cw, 28f), new string[] { "免费", "§20", "§50", "§100" },
                     jbBetIdx, delegate (int idx) { jbBetIdx = idx; });
+                y += 38f;
+
+                GUI.Label(new Rect(0f, y, cw, 18f), "开本分角方式", apGroup);
+                y += 22f;
+                ApSeg(new Rect(0f, y, cw, 28f), new string[] { "1v1 私密心测分角", "随机速开" },
+                    jbUseQuiz ? 0 : 1, delegate (int idx) { jbUseQuiz = (idx == 0); });
                 y += 38f;
 
                 GUI.Label(new Rect(0f, y, cw, 18f),
@@ -2445,7 +3341,7 @@ namespace ParaAIChat
                 }
             };
 
-            float leftH = 160f + Mathf.Max(1, showCnt) * 48f + (canTogglePool ? 34f : 0f) + 24f;
+            float leftH = 220f + Mathf.Max(1, showCnt) * 48f + (canTogglePool ? 34f : 0f) + 24f;
             float rightH = 140f + builtins.Count * 60f + 90f + Mathf.Max(1, jbCustomScripts.Count) * 58f + 40f;
 
             if (isTab)

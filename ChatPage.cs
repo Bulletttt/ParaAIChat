@@ -204,6 +204,7 @@ namespace ParaAIChat
                 "- 不写动作和旁白，不用括号标注情绪，不提自己是 AI\n" +
                 "- 发微信红包要结合你们当前的关系亲密度、好感和你的性格：关系疏远或刚认识时不会随便给钱（除非还钱/AA）；关系好、好感高，或亲近的人撒娇哄你、想买奶茶零食、需要安慰/庆祝时，可以按性格自然请客或发合适金额的红包（嘴硬傲娇也可以口嫌体正直甩个小额红包），在末尾另起一行写 [红包:金额:留言]（如 [红包:30:拿去买奶茶]），不要无缘无故每轮都发\n" +
                 StickerPromptRule(forChar) +
+                MeetupPromptRule(forChar) +
                 (withExample
                     ? ("\n示例（只示范节奏和长度，内容按当时的对话写）：\n" +
                        "哦\n" +
@@ -242,6 +243,18 @@ namespace ParaAIChat
             try { d = c.Data; } catch { }
 
             sb.Append("（以下是 ta 此刻的情况，当作说话时的背景，不要复述）\n");
+            try
+            {
+                float modMin = ParaTime.MinutesOfDay;
+                if (modMin >= 0f && modMin < 1440f)
+                {
+                    int hh = ((int)(modMin / 60f)) % 24;
+                    int mm = ((int)modMin) % 60;
+                    string period = (hh < 5) ? "凌晨" : (hh < 8) ? "清晨" : (hh < 12) ? "上午" : (hh < 14) ? "中午" : (hh < 18) ? "下午" : (hh < 22) ? "晚上" : "深夜";
+                    sb.Append("当前游戏时间：").Append(period).Append(' ').Append(hh.ToString("00")).Append(':').Append(mm.ToString("00")).Append('\n');
+                }
+            }
+            catch { }
             if (!string.IsNullOrEmpty(timeGap))
                 sb.Append("距上次聊天：").Append(timeGap).Append("（对方刚重新开口，顺着最新消息自然聊即可，不要刻意提过了多久）\n");
             if (d != null)
@@ -262,12 +275,16 @@ namespace ParaAIChat
             }
             string act = CurrentActivity(c);
             if (act.Length > 0) sb.Append("此刻：").Append(act).Append('\n');
+            string locFact = BuildLocationFactLine(c, act);
+            if (locFact.Length > 0) sb.Append(locFact).Append('\n');
+            string meetupFact = MeetupBuildFactLine(c);
+            if (meetupFact.Length > 0) sb.Append(meetupFact).Append('\n');
 
             // 统一关系层：无论是否有记忆条目都稳定注入，且绑定市民时以游戏真实关系为主避免与初始好感打架
             string relLine = BuildRelationPromptLine(c);
             if (relLine.Length > 0) sb.Append("\n【你和对方当前的关系】\n").Append(relLine).Append('\n');
 
-            string mem = MemPromptBlock(FileKeyOf(c), topic, false);
+            string mem = MemPromptBlock(MemScopeKeyOf(c), topic, false);
             if (mem.Length > 0) sb.Append(mem);
             // 向量召回的结果：这轮发消息前算好的，没算出来就是空串
             if (vecLastBlock.Length > 0) sb.Append(vecLastBlock);
@@ -276,6 +293,168 @@ namespace ParaAIChat
             string wbDepth = WbCollectBlock(topic, NameOf(c), 4, true, null);
             if (wbDepth.Length > 0) sb.Append(wbDepth);
             return sb.ToString();
+        }
+
+        // 读取市民此刻所处的真实地块名与类型（先翻译 DisplayName 键，再查 AssetLot.Data.LotTypeGUID -> Setting.LotTypes.TranslationKey，绝不吐英文键或空串！）
+        private void DescribeCharLot(AssetCharacter c, out ulong lotGuid, out bool atOwnHome, out string placeLabel)
+        {
+            lotGuid = 0UL;
+            atOwnHome = false;
+            placeLabel = "";
+            if (c == null) return;
+            try
+            {
+                AssetCharacterData d = c.Data;
+                LotPerimeterZoneObject z = (d != null) ? d.OnLotPerimeterZone : null;
+                if (z == null) return;
+                lotGuid = (z.RealLotGUID != 0UL) ? z.RealLotGUID : z.LotGUID;
+                ulong myHh = (c.Household != null) ? c.Household.GUID : 0UL;
+
+                // 1) 地块显示名（若是翻译键则走 TranslationManager.Get 本地化）
+                string dn = (z.DisplayName ?? "").Trim();
+                if (!string.IsNullOrEmpty(dn))
+                {
+                    try { if (TranslationManager.Has(dn)) dn = (TranslationManager.Get(dn) ?? dn).Trim(); } catch { }
+                }
+
+                // 2) 地块官方类型（咖啡馆 / 公园 / 健身房 / 图书馆 / 住宅等，走 AssetLot.Data.LotTypeGUID -> Setting.LotTypes）
+                string typeName = "";
+                try
+                {
+                    if (lotGuid != 0UL && AssetManager.Instance != null)
+                    {
+                        AssetLot lot = AssetManager.Instance.GetAsset(lotGuid) as AssetLot;
+                        if (lot != null)
+                        {
+                            if (string.IsNullOrEmpty(dn) && !string.IsNullOrEmpty(lot.PremadeLotName))
+                            {
+                                string pn = lot.PremadeLotName.Trim();
+                                try { if (TranslationManager.Has(pn)) pn = (TranslationManager.Get(pn) ?? pn).Trim(); } catch { }
+                                dn = pn;
+                            }
+                            if (lot.Data != null && lot.Data.LotTypeGUID != 0UL)
+                            {
+                                Setting.LotTypes lts = Settings.Get<Setting.LotTypes>();
+                                if (lts != null && lts.AllLotTypes != null)
+                                {
+                                    for (int i = 0; i < lts.AllLotTypes.Length; i++)
+                                    {
+                                        Setting.LotType lt = lts.AllLotTypes[i];
+                                        if (lt == null || lt.GUID != lot.Data.LotTypeGUID) continue;
+                                        if (!string.IsNullOrEmpty(lt.TranslationKey) && TranslationManager.Has(lt.TranslationKey))
+                                            typeName = (TranslationManager.Get(lt.TranslationKey) ?? "").Trim();
+                                        if (string.IsNullOrEmpty(typeName) && !string.IsNullOrEmpty(lt.DisplayName))
+                                            typeName = lt.DisplayName.Trim();
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                if (myHh != 0UL && z.HouseholdOwnerGUID == myHh)
+                {
+                    atOwnHome = true;
+                    placeLabel = "家里";
+                }
+                else if (z.HouseholdOwnerGUID != 0UL)
+                {
+                    placeLabel = string.IsNullOrEmpty(dn) ? "别人家做客" : ("「" + dn + "」做客");
+                }
+                else
+                {
+                    if (!string.IsNullOrEmpty(dn) && !string.IsNullOrEmpty(typeName) && dn != typeName)
+                        placeLabel = "「" + dn + "」（" + typeName + "）";
+                    else if (!string.IsNullOrEmpty(typeName))
+                        placeLabel = "「" + typeName + "」";
+                    else if (!string.IsNullOrEmpty(dn))
+                        placeLabel = "「" + dn + "」";
+                    else
+                        placeLabel = "外面的公共场所";
+                }
+            }
+            catch { }
+        }
+
+        // 结合游戏实时时间 + 双方真实地块（自家 / 咖啡馆等公共场所 / 别人家 / 街头）与物理距离，彻底杜绝「同处一地还说我下班去接你」的出戏幻觉
+        private string BuildLocationFactLine(AssetCharacter c, string act)
+        {
+            if (c == null) return "";
+            StringBuilder lb = new StringBuilder();
+            try
+            {
+                float mins = ParaTime.MinutesOfDay;
+                int hh = Mathf.Clamp((int)(mins / 60f) % 24, 0, 23);
+                int mm = Mathf.Clamp((int)(mins % 60f), 0, 59);
+                string period = (hh < 6) ? "凌晨" : (hh < 11) ? "上午" : (hh < 14) ? "中午" : (hh < 18) ? "下午" : (hh < 22) ? "晚上" : "深夜";
+                lb.Append("当前游戏时间：").Append(period).Append(' ').Append(hh.ToString("00")).Append(':').Append(mm.ToString("00")).Append('\n');
+            }
+            catch { }
+
+            bool cOut = !string.IsNullOrEmpty(act) && (act.Contains("上班") || act.Contains("上学") || act.Contains("外出"));
+            Transform cTf = FindCharacterVisual(c);
+            bool cHere = !cOut && cTf != null;
+            ulong cLot; bool cAtHome; string cPlace;
+            DescribeCharLot(c, out cLot, out cAtHome, out cPlace);
+            if (string.IsNullOrEmpty(cPlace) && cHere) cPlace = "外面的街上";
+
+            if (HasBoundSelf)
+            {
+                AssetCharacter selfC = GetBoundSelfChar();
+                if (selfC != null && selfC != c)
+                {
+                    string selfAct = CurrentActivity(selfC);
+                    bool selfOut = !string.IsNullOrEmpty(selfAct) && (selfAct.Contains("上班") || selfAct.Contains("上学") || selfAct.Contains("外出"));
+                    Transform selfTf = FindCharacterVisual(selfC);
+                    bool selfHere = !selfOut && selfTf != null;
+                    ulong selfLot; bool selfAtHome; string selfPlace;
+                    DescribeCharLot(selfC, out selfLot, out selfAtHome, out selfPlace);
+                    if (string.IsNullOrEmpty(selfPlace) && selfHere) selfPlace = "外面的街上";
+
+                    if (cHere && selfHere)
+                    {
+                        float dist = Vector3.Distance(cTf.position, selfTf.position);
+                        bool sameLot = (cLot != 0UL && cLot == selfLot) || dist <= 18f;
+                        if (sameLot)
+                        {
+                            string where;
+                            if (cAtHome && selfAtHome) where = "家里";
+                            else if (selfAtHome) where = "对方家里（你正在对方家里做客）";
+                            else if (cAtHome) where = "你家里（对方正在你家里做客）";
+                            else where = cPlace;
+
+                            if (dist <= 5.5f)
+                                lb.Append("【此刻位置事实】你和对方此刻就在一起，同在").Append(where)
+                                  .Append("（相距仅约 ").Append(Mathf.Max(1, Mathf.RoundToInt(dist)))
+                                  .Append(" 米，两人没在上班也不是异地）！严禁说出「我下班去接你」「等我回家」「一会儿过去找你」这类把双方当成异地的出戏话。");
+                            else
+                                lb.Append("【此刻位置事实】你和对方此刻同在").Append(where)
+                                  .Append("（同一个场地的不同角落，两人没在上班也不是异地）！严禁说出「我下班去接你」「等我回家」「一会儿过去找你」这类把双方当成异地的出戏话。");
+                            return lb.ToString();
+                        }
+                        lb.Append("【此刻位置事实】你此刻在").Append(cPlace).Append("（没在上班），对方在").Append(selfPlace).Append("。");
+                        return lb.ToString();
+                    }
+                    if (cHere && selfOut)
+                    {
+                        lb.Append("【此刻位置事实】你此刻在").Append(cPlace).Append("（没有在上班），对方正在外面（").Append(selfAct).Append("）。");
+                        return lb.ToString();
+                    }
+                    if (cOut && selfHere)
+                    {
+                        lb.Append("【此刻位置事实】你此刻正在外面（").Append(act).Append("），对方此刻在").Append(selfPlace).Append("。");
+                        return lb.ToString();
+                    }
+                }
+            }
+
+            if (cHere)
+                lb.Append("【此刻位置事实】你此刻就在").Append(cPlace).Append("（没有在上班），不要编造「我还在公司」「我下班去接你」之类与现状矛盾的话。");
+            else if (cOut)
+                lb.Append("【此刻位置事实】你此刻不在家，正在外面（").Append(act).Append("）。");
+            return lb.ToString();
         }
 
         // 读取绑定市民与对方在游戏本体中的真实关系标签与等级（未绑定时返回空串）
@@ -316,7 +495,7 @@ namespace ParaAIChat
         private string BuildRelationPromptLine(AssetCharacter target)
         {
             if (target == null) return "";
-            string key = FileKeyOf(target);
+            string key = MemScopeKeyOf(target);
             if (MemOn && !string.IsNullOrEmpty(key)) MemLoad(key, false);
 
             string gameRel = GameRelationSummary(target);
@@ -1089,15 +1268,130 @@ namespace ParaAIChat
             }
         }
 
-        // 从记忆日志里翻出最近一次互动，翻译成中文活动名
+        // 轻量反射检测 ParaLove 亲密场景（无强依赖，未装 ParaLove 时安全返回 false）
+        private static bool plSceneChecked = false;
+        private static MethodInfo plEnEscenaMi = null;
+        private static MethodInfo plIsClipActorMi = null;
+
+        private bool IsInParaLoveScene(AssetCharacter c)
+        {
+            if (c == null || c.Data == null) return false;
+            if (!plSceneChecked)
+            {
+                plSceneChecked = true;
+                try
+                {
+                    Assembly[] asms = AppDomain.CurrentDomain.GetAssemblies();
+                    for (int i = 0; i < asms.Length; i++)
+                    {
+                        Type t = asms[i].GetType("ParaEngine.Plugin", false);
+                        if (t != null)
+                        {
+                            BindingFlags bf = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+                            plEnEscenaMi = t.GetMethod("EnEscena", bf, null, new Type[] { typeof(ulong) }, null);
+                            plIsClipActorMi = t.GetMethod("IsClipActor", bf, null, new Type[] { typeof(ulong) }, null);
+                            break;
+                        }
+                    }
+                }
+                catch { }
+            }
+            if (plEnEscenaMi == null && plIsClipActorMi == null) return false;
+            try
+            {
+                ulong gid = c.GUID;
+                if (plEnEscenaMi != null && (bool)plEnEscenaMi.Invoke(null, new object[] { gid })) return true;
+                if (plIsClipActorMi != null && (bool)plIsClipActorMi.Invoke(null, new object[] { gid })) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        // 把游戏原生过于生硬的移动交互名（如「前往这里」）转成自然状态词
+        private static string CleanActivityLabel(string raw, AssetCharacterData d)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string s = raw.Trim();
+            if (s == "前往这里" || s == "前往此处" || s == "走到这里" || s == "移至此处"
+                || string.Equals(s, "Go Here", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s, "Walk Here", StringComparison.OrdinalIgnoreCase))
+            {
+                if (d != null)
+                {
+                    if (d.TownAutonomyDestinationState == Setting.TownAutonomyDestinationState.OnAWalkAroundTown)
+                        return "散步中";
+                    if (d.TownAutonomyDestinationState == Setting.TownAutonomyDestinationState.HeadingToALot
+                        || d.TownAutonomyDestinationState == Setting.TownAutonomyDestinationState.HeadingOutOfTown)
+                        return "外出路上";
+                }
+                return "走动中";
+            }
+            return s;
+        }
+
+        // 判断市民是否已故（去世/被带走），已故市民头像变灰、不显示在线绿点、绝不主动发微信或再回复
+        private static bool IsCharDead(AssetCharacter c)
+        {
+            if (c == null || c.Data == null) return false;
+            try { return c.Data.IsDead || c.Data.IsDeadOrTakenAway || c.Data.TimeOfDeath > 0.0; }
+            catch { return false; }
+        }
+
+        // 从游戏实时状态（上班/上学兔子洞、当前交互、动画、记忆日志）读取市民此刻在做什么
         private string CurrentActivity(AssetCharacter c)
         {
             try
             {
                 AssetCharacterData d = c.Data;
                 if (d == null) return "";
+                if (IsCharDead(c)) return "已故";
                 AssetManager am = null;
                 try { am = AssetManager.Instance; } catch { }
+
+                // 0) 上班 / 上学 / 兔子洞外出状态（优先判断，避免进兔子洞后队列与动画为空被误报成「待机中」）
+                try
+                {
+                    OccupationsManager om = OccupationsManager.Instance;
+                    int curOccIdx = d.CurrentOccupationIndex;
+                    if (curOccIdx >= 0 && (d.CurrentRabbitHole != 0UL || !c.IsVisibleInWorld || (om != null && om.ShouldBeWorkingNow(c, curOccIdx))))
+                    {
+                        Setting.Occupation occ = (om != null) ? om.GetOccupationByIndex(c, curOccIdx) : null;
+                        if (occ != null && occ.Type == Setting.SchoolJobTypes.School) return "上学中";
+                        return "上班中";
+                    }
+                    if (d.CurrentRabbitHole != 0UL)
+                    {
+                        // 进了兔子洞但 CurrentOccupationIndex 未命中时，再检查是否在某份职业/学业的排班时段内
+                        if (om != null && d.Occupations != null)
+                        {
+                            for (int oi = 0; oi < d.Occupations.Count; oi++)
+                            {
+                                if (om.ShouldBeWorkingNow(c, oi))
+                                {
+                                    Setting.Occupation occ = om.GetOccupationByIndex(c, oi);
+                                    if (occ != null && occ.Type == Setting.SchoolJobTypes.School) return "上学中";
+                                    return "上班中";
+                                }
+                            }
+                        }
+                        return "外出中";
+                    }
+                    if (d.OccupationIndexToGoTo >= 0 &&
+                        (d.TownAutonomyDestinationState == Setting.TownAutonomyDestinationState.HeadingOutOfTown
+                         || d.TownAutonomyDestinationState == Setting.TownAutonomyDestinationState.HeadingToALot))
+                    {
+                        Setting.Occupation occ = (om != null) ? om.GetOccupationByIndex(c, d.OccupationIndexToGoTo) : null;
+                        if (occ != null && occ.Type == Setting.SchoolJobTypes.School) return "上学路上";
+                        return "上班路上";
+                    }
+                    if (d.TownAutonomyDestinationState == Setting.TownAutonomyDestinationState.OutOfTown)
+                        return "外出中";
+                }
+                catch { }
+
+                // 0.5) ParaLove 亲密场景检测（优先于原生交互队列，避免因场景冻结队列残留「上厕所」等旧交互）
+                if (IsInParaLoveScene(c))
+                    return NsfwStatusOn ? "做爱中" : "忙碌中";
 
                 // 1) 正在执行或排队的交互（最准）
                 try
@@ -1108,6 +1402,7 @@ namespace ParaAIChat
                         {
                             string n0 = AssetName(am, d.CurrentInteractionsInQueue[k].InteractionSettingGUID);
                             if (string.IsNullOrEmpty(n0)) n0 = AssetName(am, d.CurrentInteractionsInQueue[k].GUID);
+                            n0 = CleanActivityLabel(n0, d);
                             if (!string.IsNullOrEmpty(n0)) return n0;
                         }
                     }
@@ -1134,7 +1429,9 @@ namespace ParaAIChat
                 }
                 catch { }
 
-                // 3) 退回记忆日志
+                // 3) 退回记忆日志（若正在镇上散步则优先报散步）
+                if (d.TownAutonomyDestinationState == Setting.TownAutonomyDestinationState.OnAWalkAroundTown)
+                    return "散步中";
                 // 注意：记忆日志为空是很常见的（刚开局、没人跟 ta 互动过），
                 // 所以「日志为空」只能在队列也查完之后才放弃，不能提前 return。
                 if (d.MemoryLogSaveData == null || d.MemoryLogSaveData.Count == 0) return "";
@@ -1148,14 +1445,14 @@ namespace ParaAIChat
                     try { g = d.MemoryLogSaveData[i].Data.InteractionGUID; } catch { }
                     if (g != 0UL)
                     {
-                        string n = AssetName(am, g);
+                        string n = CleanActivityLabel(AssetName(am, g), d);
                         if (!string.IsNullOrEmpty(n)) return n;
                     }
                     ulong a = 0UL;
                     try { a = d.MemoryLogSaveData[i].Data.ActionGUID; } catch { }
                     if (a != 0UL)
                     {
-                        string n2 = AssetName(am, a);
+                        string n2 = CleanActivityLabel(AssetName(am, a), d);
                         if (!string.IsNullOrEmpty(n2)) return n2;
                     }
                 }
@@ -1175,7 +1472,7 @@ namespace ParaAIChat
         private void SendChat()
         {
             string text = (input == null) ? "" : input.Trim();
-            if (text.Length == 0 || sending || chatWith == null) return;
+            if (text.Length == 0 || sending || chatWith == null || IsCharDead(chatWith)) return;
             AssetCharacter who0 = chatWith;
 
             string key = (cfgKey.Value == null) ? "" : cfgKey.Value.Trim();
@@ -1216,7 +1513,7 @@ namespace ParaAIChat
 
         private void TriggerReply()
         {
-            if (!CanTriggerReply) return;
+            if (!CanTriggerReply || IsCharDead(chatWith)) return;
             chatErr = "";
             sending = true;
             pendingFor = chatWith;
@@ -1236,7 +1533,7 @@ namespace ParaAIChat
         // 重新生成：把末尾整轮 AI 回复（连续多条气泡）一起删掉，用同样的上文再生成一次
         private void RegenerateLast()
         {
-            if (sending || chatWith == null) return;
+            if (sending || chatWith == null || IsCharDead(chatWith)) return;
             if (chat.Count == 0) return;
             if (chat[chat.Count - 1].mine) { msgMenu = -1; return; }
 
@@ -1324,7 +1621,7 @@ namespace ParaAIChat
 
             // 向量召回：一次请求同时算「这句话」和「还没索引的记忆条目」，
             // 失败也不影响这轮回复（vecLastBlock 会是空串）
-            yield return VecRecallCo(FileKeyOf(who), topic);
+            yield return VecRecallCo(MemScopeKeyOf(who), topic);
 
             // 构造世界书扫描文本（最近 6 条对话 + 当前消息）
             StringBuilder wbScan = new StringBuilder();
@@ -1345,6 +1642,19 @@ namespace ParaAIChat
             string cotBlock = GetActiveChatCotPrompt();
             if (!string.IsNullOrEmpty(cotBlock))
                 scene = (scene.Length > 0 ? (scene + "\n") : "") + cotBlock + "\n";
+            if (VoiceReady())
+            {
+                int vfreq = VoiceCfgOf(who).freq;
+                if (vfreq > 0)
+                {
+                    string fHint = (vfreq == 2)
+                        ? "你平时很爱发微信语音，懒得打字、正在忙（跑步/做饭/打游戏等）或情绪上来时，可经常单独另起一行写 [语音:1~3句口语台词]"
+                        : "当你正在忙不方便打字（跑步/做饭/打电脑等）或想随口聊两句时，偶尔可以单独另起一行写 [语音:1~3句口语台词]，平时正常打字即可";
+                    scene = (scene.Length > 0 ? (scene + "\n") : "")
+                        + "【微信语音条】" + fHint
+                        + "。写语音台词要符合「张嘴说话」而非「书面打字」的听感，但必须严格贴合你的性格：克制/正式/稳重型角色发语音依然言简意赅、条理清晰；随性/熟络/易紧张型角色可自然带出极少量语气词或轻微卡壳（如「嗯…」「哎」「啊？」「那个…」），切忌刻意频繁堆砌口水词；字数宁少勿多以便保留自然呼吸停顿，仅写纯台词，不含动作描写与脏话敏感词。\n";
+                }
+            }
 
             List<LlmTurn> turns = new List<LlmTurn>();
             int from = srcChat.Count - 13;
@@ -1444,6 +1754,9 @@ namespace ParaAIChat
             Logger.LogInfo("[CHAT] reply arrived · " + (reply == null ? 0 : reply.Length) + " chars · open="
                 + PhoneOpenNow + " page=" + page);
 
+            // 解析并剥离隐藏约见指令 [约见:时间:地点]（到点或立刻让市民前往玩家家/咖啡馆/公园等）
+            MeetupExtractAndSchedule(who, ref reply);
+
             // 真人不是一口气发一大段：把回复拆成 1~3 条，并自动把夹在文字里的 [表情:xxx] / [红包:...] 拆成独立气泡
             List<string> rawParts = SplitBubbles(reply);
             List<string> parts = new List<string>();
@@ -1459,7 +1772,15 @@ namespace ParaAIChat
 
                 ChatMsg m = new ChatMsg();
                 m.mine = false;
-                if (IsRedPacket(parts[i]) || IsSticker(parts[i]) || IsChatImage(parts[i]))
+                string voiceAutoLine = "";
+                string pTrim = (parts[i] ?? "").Trim();
+                if ((pTrim.StartsWith("[语音:") || pTrim.StartsWith("[语音：") || pTrim.StartsWith("【语音:") || pTrim.StartsWith("【语音："))
+                    && (pTrim.EndsWith("]") || pTrim.EndsWith("】")) && pTrim.Length > 5)
+                {
+                    voiceAutoLine = pTrim.Substring(4, pTrim.Length - 5).Trim();
+                    m.text = VoiceReady() ? EncodeVoiceMsg("__GEN__", 0, voiceAutoLine) : WxCleanEmoji(voiceAutoLine);
+                }
+                else if (IsRedPacket(parts[i]) || IsSticker(parts[i]) || IsChatImage(parts[i]))
                     m.text = parts[i];
                 else
                     m.text = WxCleanEmoji(parts[i]);
@@ -1473,6 +1794,8 @@ namespace ParaAIChat
                         SetChatThought(whoKey, chat.Count - 1, gotThought);
                     scrollBottom = true;
                     SaveChat();
+                    if (!string.IsNullOrEmpty(voiceAutoLine) && VoiceReady())
+                        VoiceTriggerForMsg(who, m, voiceAutoLine);
                     // 已经离开聊天页（或手机收了）才需要提醒；正看着就不打红点
                     if (!(PhoneOpenNow && page == 2)) WxUnreadAdd(who);
                 }
@@ -1480,6 +1803,7 @@ namespace ParaAIChat
                 {
                     // 等回复的时候她切到别人了：这条要落到当初那个人的文件里，
                     // 不能追加到当前这页，否则会写进另一个角色的记录。
+                    if (!string.IsNullOrEmpty(voiceAutoLine)) m.text = WxCleanEmoji(voiceAutoLine);
                     AppendChatFile(who, m);
                     WxUnreadAdd(who);
                 }
@@ -1493,7 +1817,7 @@ namespace ParaAIChat
             // 回复已经全部落下来了，再让它在后台把这一轮记下来（不阻塞界面）
             if (MemOn)
             {
-                try { StartCoroutine(MemAbsorb(who, FileKeyOf(who), topic, reply)); }
+                try { StartCoroutine(MemAbsorb(who, MemScopeKeyOf(who), topic, reply)); }
                 catch (Exception e) { Logger.LogWarning("[MEM] absorb start: " + e.Message); }
             }
         }
@@ -1690,6 +2014,82 @@ namespace ParaAIChat
             sBubbleOtherTxt.alignment = TextAnchor.MiddleLeft;
         }
 
+        // ================= 联系人备注名（独立存 remarks.json，零改动既有存档） & 私聊气泡微信头像开关 =================
+        private Dictionary<string, string> remarkMap = null;
+        private BepInEx.Configuration.ConfigEntry<bool> cfgChatBubbleAvatar;
+        private bool detailRemarkEditing = false;
+        private bool detailRemarkNeedFocus = false;
+        private string detailRemarkKey = "";
+        private string detailRemarkBuf = "";
+
+        private bool ChatBubbleAvatarOn
+        {
+            get
+            {
+                if (cfgChatBubbleAvatar == null)
+                    cfgChatBubbleAvatar = Config.Bind("UI", "ChatBubbleAvatar", true,
+                        "私聊消息气泡两侧显示微信同款圆头像");
+                return cfgChatBubbleAvatar.Value;
+            }
+        }
+
+        private string RemarkPath()
+        {
+            return System.IO.Path.Combine(DataRoot, "remarks.json");
+        }
+
+        private void EnsureRemarksLoaded()
+        {
+            if (remarkMap != null) return;
+            remarkMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                string p = RemarkPath();
+                if (!System.IO.File.Exists(p)) return;
+                JObject o = JObject.Parse(System.IO.File.ReadAllText(p, Encoding.UTF8));
+                foreach (JProperty pr in o.Properties())
+                {
+                    string v = pr.Value != null ? pr.Value.ToString().Trim() : "";
+                    if (!string.IsNullOrEmpty(v)) remarkMap[pr.Name] = v;
+                }
+            }
+            catch (Exception e) { Logger.LogWarning("[AICHAT] load remarks: " + e.Message); }
+        }
+
+        private string RemarkOf(AssetCharacter c)
+        {
+            if (c == null) return "";
+            EnsureRemarksLoaded();
+            string v;
+            return remarkMap.TryGetValue(FileKeyOf(c), out v) ? (v ?? "") : "";
+        }
+
+        private void SetRemark(AssetCharacter c, string remark)
+        {
+            if (c == null) return;
+            EnsureRemarksLoaded();
+            string k = FileKeyOf(c);
+            string v = (remark ?? "").Trim();
+            if (string.IsNullOrEmpty(v)) remarkMap.Remove(k);
+            else remarkMap[k] = v;
+            try
+            {
+                JObject o = new JObject();
+                foreach (KeyValuePair<string, string> kv in remarkMap)
+                    if (!string.IsNullOrEmpty(kv.Value)) o[kv.Key] = kv.Value;
+                WriteJsonAtomic(RemarkPath(), o.ToString());
+            }
+            catch (Exception e) { Logger.LogWarning("[AICHAT] save remarks: " + e.Message); }
+        }
+
+        // UI 展示专用名：有备注名优先显示备注，否则显示游戏本名（底层 AI 提示词与存档键继续用 NameOf 绝不串台）
+        private string DisplayNameOf(AssetCharacter c)
+        {
+            if (c == null) return "";
+            string rm = RemarkOf(c);
+            return !string.IsNullOrEmpty(rm) ? rm : NameOf(c);
+        }
+
         private void DrawChat(float top)
         {
             if (!string.IsNullOrEmpty(photoConfirmPath) && !photoConfirmIsGroup)
@@ -1718,13 +2118,14 @@ namespace ParaAIChat
                 if (uiSkin >= 1)
                 {
                     WxAvatarCircle(avTop, chatWith, WxBg);
-                    ApFill(new Rect(avTop.x + 20f, avTop.y + 20f, 8f, 8f), 4f, new Color(0.18f, 0.78f, 0.52f, 1f));
+                    if (!IsCharDead(chatWith))
+                        ApFill(new Rect(avTop.x + 20f, avTop.y + 20f, 8f, 8f), 4f, new Color(0.18f, 0.78f, 0.52f, 1f));
                 }
                 else
                 {
                     DrawAvatar(avTop, chatWith);
                 }
-                GUI.Label(new Rect(px + 68f, top - 1f, pw - 124f, 18f), NameOf(chatWith), sName);
+                GUI.Label(new Rect(px + 68f, top - 1f, pw - 124f, 18f), DisplayNameOf(chatWith), sName);
                 string subAct = CurrentActivity(chatWith);
                 if (string.IsNullOrEmpty(subAct)) subAct = "待机中";
                 GUI.Label(new Rect(px + 68f, top + 16f, pw - 124f, 15f), subAct, apHint);
@@ -1748,7 +2149,10 @@ namespace ParaAIChat
             }
             if (GUI.Button(backHit, GUIContent.none, GUIStyle.none)) page = chatFrom;
 
-            float inputH = 42f;
+            bool hasTextPre = input != null && input.Trim().Length > 0;
+            bool showSendPre = hasTextPre || (!hasTextPre && CanTriggerReply);
+            float rightWPre = showSendPre ? 96f : 74f;
+            float inputH = ApCalcAutoInputH(input, pw - rightWPre - 26f, 42f, 112f);
             float drawerH = ChatDrawerHeight();
             float drawerExtra = drawerH > 0f ? (drawerH + 8f) : 0f;
             float rpExtra = rpSheetOpen ? 212f : 0f;
@@ -1759,10 +2163,28 @@ namespace ParaAIChat
                     || (!sending && input != null && input.Trim().Length == 0 && CanTriggerReply));
             float barExtra = showWakeBar ? 34f : (showHintBar ? 24f : 0f);
             float areaTop = top + 36f;
+            MeetupTask pendingMeetup = MeetupFindPendingFor(chatWith);
+            if (pendingMeetup != null)
+            {
+                Rect mBar = new Rect(px, areaTop + 2f, pw, 24f);
+                ApFill(mBar, 12f, new Color(WxAcc.r, WxAcc.g, WxAcc.b, darkMode ? 0.18f : 0.10f));
+                GUI.Label(new Rect(mBar.x + 10f, mBar.y, mBar.width - 62f, mBar.height),
+                    "约见 " + pendingMeetup.timeLabel + " · " + pendingMeetup.placeLabel,
+                    St(11, WxAcc, TextAnchor.MiddleLeft, true));
+                Rect cBtn = new Rect(mBar.xMax - 48f, mBar.y + 3f, 42f, 18f);
+                ApFill(cBtn, 9f, darkMode ? new Color(1f, 1f, 1f, 0.12f) : new Color(0f, 0f, 0f, 0.06f));
+                GUI.Label(cBtn, "取消", St(10, WxSub, TextAnchor.MiddleCenter, false));
+                if (GUI.Button(cBtn, GUIContent.none, GUIStyle.none))
+                    MeetupCancelTask(pendingMeetup.id);
+                areaTop += 28f;
+            }
             float areaH = H - (areaTop - PanelRect.y) - inputH - drawerExtra - rpExtra - barExtra - 24f;
             if (areaH < 80f) areaH = 80f;
 
-            float maxBubbleW = pw * 0.76f;
+            bool showAv = ChatBubbleAvatarOn;
+            float avSz = showAv ? 30f : 0f;
+            float avOff = showAv ? 36f : 0f;
+            float maxBubbleW = showAv ? Mathf.Min(pw * 0.70f, pw - 8f - avOff - 22f) : (pw * 0.76f);
             // 「正在输入…」只画在等回复的那个人的窗口里，切到别人不该看到它
             bool typing = sending && pendingFor != null && chatWith != null
                           && FileKeyOf(pendingFor) == FileKeyOf(chatWith);
@@ -1770,7 +2192,7 @@ namespace ParaAIChat
             string curChatKey = chatWith != null ? FileKeyOf(chatWith) : "";
             GUIStyle thStyle = St(11, WxSub, TextAnchor.UpperLeft, false);
             thStyle.wordWrap = true;
-            float thCardW = pw - 16f;
+            float thCardW = pw - 16f - avOff;
 
             float contentH = 10f;
             for (int i = 0; i < chat.Count; i++)
@@ -1786,9 +2208,23 @@ namespace ParaAIChat
                             contentH += Mathf.Max(24f, thStyle.CalcHeight(new GUIContent(thTxt), thCardW - 20f) + 14f) + 6f;
                     }
                 }
-                Vector2 msz = MediaBubbleSize(chat[i]);
-                if (msz.y > 0f) contentH += msz.y;
-                else contentH += BubbleHeight(chat[i].text, BubbleWidth(chat[i].text, maxBubbleW));
+                bool isVoiceH = IsVoiceMsg(chat[i].text);
+                if (isVoiceH)
+                {
+                    contentH += VoiceBubbleSize(chat[i].text, maxBubbleW).y + 20f;
+                    if (voiceExpandedIdx.Contains(i))
+                    {
+                        string vf, vtr; int vsec;
+                        if (ParseVoiceMsg(chat[i].text, out vf, out vsec, out vtr) && !string.IsNullOrEmpty(vtr))
+                            contentH += Mathf.Max(22f, thStyle.CalcHeight(new GUIContent(vtr), maxBubbleW - 18f) + 12f) + 4f;
+                    }
+                }
+                else
+                {
+                    Vector2 msz = MediaBubbleSize(chat[i]);
+                    if (msz.y > 0f) contentH += msz.y;
+                    else contentH += BubbleHeight(chat[i].text, BubbleWidth(chat[i].text, maxBubbleW));
+                }
                 if (ShowChatInlineActions(i, typing)) contentH += INLINE_ACT_H;
             }
             contentH += 10f;
@@ -1817,7 +2253,7 @@ namespace ParaAIChat
                     {
                         string expKey = curChatKey + "_" + i;
                         bool exp = chatThoughtExpanded.Contains(expKey);
-                        Rect pillR = new Rect(0f, y, 96f, 20f);
+                        Rect pillR = new Rect(avOff, y, 96f, 20f);
                         ApFill(pillR, 10f, darkMode ? new Color(WxAcc.r, WxAcc.g, WxAcc.b, 0.16f) : new Color(WxAcc.r, WxAcc.g, WxAcc.b, 0.10f));
                         GUI.Label(pillR, exp ? "思考过程 ▴" : "思考过程 ▾", St(10, WxAcc, TextAnchor.MiddleCenter, true));
                         if (GUI.Button(pillR, GUIContent.none, GUIStyle.none))
@@ -1829,7 +2265,7 @@ namespace ParaAIChat
                         if (exp)
                         {
                             float thH = Mathf.Max(24f, thStyle.CalcHeight(new GUIContent(thTxt), thCardW - 20f) + 14f);
-                            Rect thR = new Rect(0f, y, thCardW, thH);
+                            Rect thR = new Rect(avOff, y, thCardW, thH);
                             ApFill(thR, 10f, darkMode ? new Color(1f, 1f, 1f, 0.06f) : new Color(0f, 0f, 0f, 0.04f));
                             GUI.Label(new Rect(thR.x + 10f, thR.y + 7f, thR.width - 20f, thR.height - 14f), thTxt, thStyle);
                             y += thH + 6f;
@@ -1839,30 +2275,101 @@ namespace ParaAIChat
                 bool isRp = IsRedPacket(chat[i].text);
                 bool isStk = !isRp && IsSticker(chat[i].text);
                 bool isImg = !isRp && !isStk && IsChatImage(chat[i].text);
-                Vector2 msz = (isRp || isStk || isImg) ? MediaBubbleSize(chat[i]) : Vector2.zero;
+                bool isVoice = !isRp && !isStk && !isImg && IsVoiceMsg(chat[i].text);
+                Vector2 msz = isVoice ? VoiceBubbleSize(chat[i].text, maxBubbleW)
+                    : ((isRp || isStk || isImg) ? MediaBubbleSize(chat[i]) : Vector2.zero);
                 float bw = msz.x > 0f ? msz.x : BubbleWidth(chat[i].text, maxBubbleW);
                 float bh = msz.y > 0f ? msz.y : BubbleHeight(chat[i].text, bw);
-                float x = chat[i].mine ? (pw - 8f - bw) : 0f;
+                float x = chat[i].mine ? (pw - 8f - avOff - bw) : avOff;
+                if (showAv)
+                {
+                    Rect msgAvR = chat[i].mine
+                        ? new Rect(pw - 8f - avSz, y + 1f, avSz, avSz)
+                        : new Rect(0f, y + 1f, avSz, avSz);
+                    if (chat[i].mine)
+                        DrawWxAvatar(msgAvR, GetBoundSelfChar(), MeName);
+                    else if (chatWith != null)
+                    {
+                        if (uiSkin >= 1) WxAvatarCircle(msgAvR, chatWith, WxBg);
+                        else DrawAvatar(msgAvR, chatWith);
+                    }
+                }
                 Rect bubbleR = new Rect(x, y, bw, bh);
                 if (isRp) DrawRedPacketBubble(bubbleR, chat[i]);
                 else if (isStk) DrawStickerBubble(bubbleR, chat[i]);
                 else if (isImg) DrawChatImageBubble(bubbleR, chat[i]);
+                else if (isVoice) DrawVoiceBubble(bubbleR, chat[i]);
                 else DrawBubble(bubbleR, chat[i]);
-                // 点未领取的对方红包直接入账；点其他气泡展开/收起气泡下方的行内图标操作条
+                // 点语音条直接播放/暂停；点未领取的对方红包直接入账；点其他气泡展开/收起行内操作条
                 if (GUI.Button(bubbleR, GUIContent.none, GUIStyle.none))
                 {
-                    if (!isRp || !TryClickRedPacket(i))
+                    if (isVoice)
+                    {
+                        string vf, vtr; int vsec;
+                        if (ParseVoiceMsg(chat[i].text, out vf, out vsec, out vtr))
+                        {
+                            if (vf == "__ERR__")
+                            {
+                                if (voiceExpandedIdx.Contains(i)) voiceExpandedIdx.Remove(i);
+                                else voiceExpandedIdx.Add(i);
+                            }
+                            else if (vf != "__GEN__" && !string.IsNullOrEmpty(vf))
+                            {
+                                VoicePlayFile(System.IO.Path.Combine(VoiceMsgDir(), vf));
+                            }
+                        }
+                    }
+                    else if (!isRp || !TryClickRedPacket(i))
                         msgMenu = (msgMenu == i) ? -1 : i;
                 }
                 y += bh;
 
+                if (isVoice)
+                {
+                    string vf, vtr; int vsec;
+                    ParseVoiceMsg(chat[i].text, out vf, out vsec, out vtr);
+                    bool vExp = voiceExpandedIdx.Contains(i);
+                    float pillX = chat[i].mine ? (pw - 8f - avOff - 54f) : (avOff + 2f);
+                    Rect trPill = new Rect(pillX, y + 2f, 52f, 16f);
+                    ApFill(trPill, 8f, darkMode ? new Color(1f, 1f, 1f, 0.08f) : new Color(0f, 0f, 0f, 0.05f));
+                    GUI.Label(trPill, vExp ? "收起字" : "转文字", St(9, WxSub, TextAnchor.MiddleCenter, false));
+                    if (GUI.Button(trPill, GUIContent.none, GUIStyle.none))
+                    {
+                        if (vExp) voiceExpandedIdx.Remove(i);
+                        else voiceExpandedIdx.Add(i);
+                    }
+                    y += 20f;
+                    if (vExp && !string.IsNullOrEmpty(vtr))
+                    {
+                        float trH = Mathf.Max(22f, thStyle.CalcHeight(new GUIContent(vtr), maxBubbleW - 18f) + 12f);
+                        float trX = chat[i].mine ? (pw - 8f - avOff - maxBubbleW) : avOff;
+                        Rect trCard = new Rect(trX, y, maxBubbleW, trH);
+                        ApFill(trCard, 8f, darkMode ? new Color(1f, 1f, 1f, 0.06f) : new Color(0f, 0f, 0f, 0.04f));
+                        GUI.Label(new Rect(trCard.x + 9f, trCard.y + 6f, trCard.width - 18f, trCard.height - 12f), vtr, thStyle);
+                        y += trH + 4f;
+                    }
+                }
+
                 if (ShowChatInlineActions(i, typing))
                 {
                     bool canRoll = !chat[i].mine && i == chat.Count - 1 && !sending;
-                    bool canCopy = !isRp && !isStk && !isImg && !string.IsNullOrEmpty(chat[i].text);
-                    float anchorX = chat[i].mine ? (pw - 8f) : 2f;
+                    bool canCopy = !isRp && !isStk && !isImg && !isVoice && !string.IsNullOrEmpty(chat[i].text);
+                    float anchorX = chat[i].mine ? (pw - 8f - avOff) : (avOff + 2f);
                     int act = DrawInlineMsgActions(anchorX, y + 2f, chat[i].mine, canRoll, canCopy,
                         "c_" + i, chat[i].text);
+                    // 开启语音条后，在 AI 文字气泡的操作条右侧提供一键「转语音」按钮
+                    if (!chat[i].mine && canCopy && VoiceReady())
+                    {
+                        float vx = anchorX + (canRoll ? 86f : 60f);
+                        Rect vr = new Rect(vx, y + 6f, 46f, 18f);
+                        ApFill(vr, 9f, new Color(WxAcc.r, WxAcc.g, WxAcc.b, 0.16f));
+                        GUI.Label(vr, "转语音", St(9, WxAcc, TextAnchor.MiddleCenter, true));
+                        if (GUI.Button(vr, GUIContent.none, GUIStyle.none))
+                        {
+                            VoiceConvertChatMsg(i);
+                            msgMenu = -1;
+                        }
+                    }
                     y += INLINE_ACT_H;
                     if (act == 1) { RegenerateLast(); break; }
                     if (act == 3) { DeleteMsg(i); break; }
@@ -1878,8 +2385,15 @@ namespace ParaAIChat
                 GUI.Label(new Rect(px, areaTop + 42f, pw, 40f), "ta 会按性格、情绪和此刻在做的事回你", sNumLbl);
             }
 
-            // 微信风格输入区：[ 宽输入框 ]  [ ☺ ]  [ + / 发送 ]（无语音按钮）
+            // 微信风格输入区：[ 宽输入框 ]  [ ☺ ]  [ + / 发送 ]（已故市民仅保留历史记录回看，不再显示输入框）
             float iy = PanelRect.y + H - inputH - drawerExtra - 14f;
+            if (chatWith != null && IsCharDead(chatWith))
+            {
+                Rect deadBar = new Rect(px, PanelRect.y + H - 48f, pw, 34f);
+                ApFill(deadBar, 17f, darkMode ? new Color(1f, 1f, 1f, 0.06f) : new Color(0f, 0f, 0f, 0.04f));
+                GUI.Label(deadBar, "对方已故，无法发送消息", St(11, WxDim, TextAnchor.MiddleCenter, false));
+                return;
+            }
             DrawChatRedPacketSheet(px, pw, iy);
             if (showWakeBar)
             {
@@ -1910,39 +2424,14 @@ namespace ParaAIChat
             bool showSend = hasText || asReply;
             float rightW = showSend ? 96f : 74f;   // 表情按钮 32 + 间距 6 + (发送 52 或 + 32)
             Rect inR = new Rect(px, iy, pw - rightW, inputH);
+            bool chatEnter;
+            ApDrawAutoInput(inR, "chatin", ref input, "发消息…", 2000, 42f, true, out chatEnter);
             bool inFocus = GUI.GetNameOfFocusedControl() == "chatin";
-            ApField(inR, 21f, inFocus);
-
-            GUI.SetNextControlName("chatin");
-            // 回车要在 TextField 之前取：TextEditor 会先把 Return 吃掉，
-            // 画完再判断时事件已经是 Used，永远进不来（这就是之前必须点发送的原因）。
-            bool chatEnter = Event.current.type == EventType.KeyDown
-                && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter)
-                && inFocus;
-            Rect tfR = new Rect(inR.x + 14f, inR.y + (inputH - 24f) / 2f, inR.width - 24f, 24f);
-            ApGhostTx(tfR, "发消息…", input);
-            string prevIn = input ?? "";
-            input = GUI.TextField(tfR, prevIn, 2000, sInput);
-            if (input.IndexOf('\n') >= 0 || input.IndexOf('\r') >= 0)
-                input = input.Replace("\r\n", " ").Replace("\n", " ").Replace("\r", " ");
-            if (inFocus && input.Length != prevIn.Length)
-            {
-                TextEditor te = (TextEditor)GUIUtility.GetStateObject(typeof(TextEditor), GUIUtility.keyboardControl);
-                if (te != null)
-                {
-                    te.scrollOffset.y = 0f;
-                    if (input.Length - prevIn.Length > 4)
-                    {
-                        float tw = sInput.CalcSize(new GUIContent(input)).x;
-                        te.scrollOffset.x = Mathf.Max(0f, tw - tfR.width + 12f);
-                    }
-                }
-            }
             if (inFocus && Event.current.type == EventType.MouseDown && inR.Contains(Event.current.mousePosition))
             { chatDrawer = 0; rpSheetOpen = false; }
 
-            // 按钮 1：纯几何 SDF 笑脸图标（表情包抽屉，彻底居中不偏歪）
-            float btnY = iy + (inputH - 32f) * 0.5f;
+            // 按钮 1：纯几何 SDF 笑脸图标（贴底对齐，随多行框向上长高时稳居右下角）
+            float btnY = iy + inputH - 37f;
             Rect stkBtn = new Rect(inR.xMax + 6f, btnY, 32f, 32f);
             ApFill(stkBtn, 16f, chatDrawer == 1 ? WxAcc : WxCardBg2());
             DrawSmileyButtonIcon(stkBtn, chatDrawer == 1 ? WxOnAcc : WxInk);

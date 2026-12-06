@@ -21,6 +21,7 @@ namespace ParaAIChat
     {
         private ConfigEntry<bool> cfgFeedbackEmotion;
         private ConfigEntry<bool> cfgFeedbackRelation;
+        private ConfigEntry<bool> cfgNsfwStatus;
 
         private bool fbCacheBuilt = false;
         private readonly Dictionary<string, List<ulong>> fbMoodBuckets = new Dictionary<string, List<ulong>>();
@@ -79,6 +80,14 @@ namespace ParaAIChat
             if (cfgFeedbackRelation == null)
                 cfgFeedbackRelation = Config.Bind("Feedback", "RelationFeedback", true,
                     "聊天好感明显变化时，同步推动游戏内的真实关系等级");
+            if (cfgNsfwStatus == null)
+                cfgNsfwStatus = Config.Bind("Feedback", "NsfwStatus", false,
+                    "配合 ParaLove，亲密场景中在手机显示「做爱中」并同步给 AI（关闭时显示「忙碌中」）");
+        }
+
+        private bool NsfwStatusOn
+        {
+            get { InitFeedbackCfg(); return cfgNsfwStatus.Value; }
         }
 
         private bool FeedbackEmotionOn
@@ -167,7 +176,7 @@ namespace ParaAIChat
         {
             if (string.IsNullOrEmpty(moodText)) return "";
             string s = moodText.Trim().ToLowerInvariant();
-            if (s.Contains("心动") || s.Contains("暧昧") || s.Contains("脸红") || s.Contains("害羞") || s.Contains("甜蜜") || s.Contains("撩") || s.Contains("宠溺") || s.Contains("娇羞") || s.Contains("flirt"))
+            if (s.Contains("心动") || s.Contains("暧昧") || s.Contains("脸红") || s.Contains("害羞") || s.Contains("甜蜜") || s.Contains("撩") || s.Contains("宠溺") || s.Contains("娇羞") || s.Contains("嘴硬心软") || s.Contains("撒娇") || s.Contains("想念") || s.Contains("吃醋") || s.Contains("亲密") || s.Contains("纵容") || s.Contains("黏人") || s.Contains("flirt"))
                 return "flirty";
             if (s.Contains("生气") || s.Contains("怒") || s.Contains("烦躁") || s.Contains("恼火") || s.Contains("气恼") || s.Contains("不爽") || s.Contains("嫌弃") || s.Contains("冷漠") || s.Contains("angry"))
                 return "angry";
@@ -287,6 +296,34 @@ namespace ParaAIChat
             catch (Exception e) { Logger.LogWarning("[FB] apply relation fail: " + e.Message); }
         }
 
+        // 判断两位市民在游戏内是否已有浪漫/恋人关系（已有浪漫关系时，正向私聊优先涨浪漫而不是友谊）
+        private bool FbHasRomanceBetween(AssetCharacter a, AssetCharacter b)
+        {
+            if (a == null || b == null || a == b) return false;
+            try
+            {
+                FbEnsureCache();
+                RelationshipManager rm = RelationshipManager.Instance;
+                if (rm != null && fbRomanceLabelGuid != 0UL)
+                {
+                    List<AssetCharacterRelationshipLabelData> lbls = rm.GetLabelsBetweenCharacters(a.GUID, b.GUID);
+                    if (lbls != null)
+                        for (int i = 0; i < lbls.Count; i++)
+                            if (lbls[i].LabelGUID == fbRomanceLabelGuid && lbls[i].Level > 0)
+                                return true;
+                }
+                string txt = GameRelationBetween(a, b);
+                if (!string.IsNullOrEmpty(txt))
+                {
+                    string low = txt.ToLowerInvariant();
+                    if (low.Contains("浪") || low.Contains("恋") || low.Contains("爱") || low.Contains("情") || low.Contains("伴侣") || low.Contains("暧昧") || low.Contains("心动") || low.Contains("配偶") || low.Contains("夫妻") || low.Contains("roman") || low.Contains("lover") || low.Contains("crush") || low.Contains("partner") || low.Contains("spouse"))
+                        return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
         // 私聊记忆抽取完成后调用（直接复用 MemAbsorb 抽出的 mood 与 favorDelta，零额外 API 费用）
         private void FbOnPrivateChatAbsorbed(AssetCharacter who, string mood, float favorDelta)
         {
@@ -298,7 +335,9 @@ namespace ParaAIChat
                 AssetCharacter selfC = GetBoundSelfChar();
                 if (selfC != null && selfC != who)
                 {
-                    string kind = (FbClassifyMood(mood) == "flirty") ? "romance"
+                    bool isRom = (FbClassifyMood(mood) == "flirty")
+                        || (favorDelta > 0f && FbHasRomanceBetween(selfC, who));
+                    string kind = isRom ? "romance"
                         : (favorDelta < -0.05f ? "rival" : "friend");
                     FbApplyRelationKind(selfC, who, kind, favorDelta > 0f ? 1 : -1, "私聊情绪:" + mood);
                 }

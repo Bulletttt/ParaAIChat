@@ -128,8 +128,15 @@ namespace ParaAIChat
                 {
                     if (emoHit == null && IsNotableEmotion(curEmo) && ProactiveCanTriggerChar(c, now))
                     {
-                        emoHit = c;
-                        emoReason = "你此刻的情绪刚变成「" + curEmo + "」，忍不住想找对方发条微信聊聊";
+                        // 防止路人/普通邻居因为游戏里随机冒出「暧昧/Flirty」情绪就突然来撩已有伴侣的市民
+                        string lowE = curEmo.ToLowerInvariant();
+                        bool isFlirtyEmo = lowE.Contains("暧昧") || lowE.Contains("调情") || lowE.Contains("心动") || lowE.Contains("flirt");
+                        AssetCharacter selfC = GetBoundSelfChar();
+                        if (!isFlirtyEmo || selfC == null || FbHasRomanceBetween(selfC, c))
+                        {
+                            emoHit = c;
+                            emoReason = "你此刻的情绪刚变成「" + curEmo + "」，忍不住想找对方发条微信聊聊";
+                        }
                     }
                 }
                 proLastEmo[key] = curEmo;
@@ -182,8 +189,8 @@ namespace ParaAIChat
         private bool ProactiveCanTriggerChar(AssetCharacter c, float now)
         {
             if (c == null || IsBoundSelf(c)) return false;
-            // 正在睡觉的市民绝不主动发微信
-            if (IsCharSleeping(c)) return false;
+            // 已故或正在睡觉的市民绝不主动发微信
+            if (IsCharDead(c) || IsCharSleeping(c)) return false;
             // 正在和 TA 私聊时不重复主动弹窗
             if (open && page == 2 && chatWith == c) return false;
             float nextC;
@@ -237,7 +244,7 @@ namespace ParaAIChat
             inj.role = "system";
             inj.text = scene + "\n【主动发微信契机】" + triggerReason
                 + "\n现在请你主动给对方发 1~2 条简短自然的微信消息（每行一条，口语，句末不要加句号）。"
-                + "\n注意：务必衔接上面的聊天记录和长期记忆，自然接续话题或分享当下的事；不要重复最近刚聊过的开场白，也别把别人的事安到对方头上。"
+                + "\n注意：务必衔接上面的聊天记录和长期记忆，自然接续话题或分享当下的事；不要重复最近刚聊过的开场白，也别把别人的事安到对方头上。严格守住你们当前的关系分寸，普通认识或不熟的人绝不乱撩、不提约会。"
                 + (isLateNight ? "\n（夜深提醒：日常分享、闲聊吐槽这类小事直接自然发就行，等对方醒来再看也无所谓，不用动不动就问「睡没睡」；只有确实有重要急事或需要拜托对方帮忙时，才适合先问一句睡没睡。）" : "");
             turns.Add(inj);
 

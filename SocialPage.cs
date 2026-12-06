@@ -61,6 +61,9 @@ namespace ParaAIChat
         private ConfigEntry<int> cfgMoFeedTok;       // 刷新朋友圈最大 token
         private ConfigEntry<string> cfgMoCommentPrompt; // 自定义评论回复提示词（空 = 默认）
         private ConfigEntry<string> cfgMoFeedPrompt;    // 自定义刷朋友圈提示词（空 = 默认）
+        private ConfigEntry<bool> cfgMoAutoPost;        // NPC 后台定时自动发朋友圈（默认关闭，省钱零消耗）
+        private ConfigEntry<int> cfgMoAutoIntervalMin;  // 自动发朋友圈冷却（现实分钟：15 / 30 / 60）
+        private float moNextAutoAt = -1f;
         private int moSetFrom = 9;
         private string moTokCmBuf = "4000";
         private string moTokFeedBuf = "8000";
@@ -385,6 +388,45 @@ namespace ParaAIChat
             if (cfgMoFeedPrompt == null)
                 cfgMoFeedPrompt = Config.Bind("Moments", "FeedPrompt", "",
                     "刷新朋友圈动态的系统提示词（留空则使用内置默认提示词）。");
+            if (cfgMoAutoPost == null)
+                cfgMoAutoPost = Config.Bind("Moments", "AutoPost", false,
+                    "NPC 后台定时自动发朋友圈（默认关闭，开启后每隔设定分钟自动刷新动态）。");
+            if (cfgMoAutoIntervalMin == null)
+                cfgMoAutoIntervalMin = Config.Bind("Moments", "AutoIntervalMin", 30,
+                    "NPC 自动发朋友圈间隔（现实分钟：15 / 30 / 60）。");
+        }
+
+        private bool MoAutoPostOn
+        {
+            get { InitMomentsCfg(); return cfgMoAutoPost.Value; }
+        }
+
+        private int MoAutoIntervalMin
+        {
+            get { InitMomentsCfg(); return Mathf.Clamp(cfgMoAutoIntervalMin.Value, 5, 240); }
+        }
+
+        // 挂在 Update：开启「后台自动发朋友圈」后，每隔设定现实分钟在后台静默触发一次 NPC 发动态
+        private void TickAutoMoments()
+        {
+            if (!MoAutoPostOn) { moNextAutoAt = -1f; return; }
+            float now = Time.realtimeSinceStartup;
+            if (moNextAutoAt < 0f)
+            {
+                // 首次开启/刚进游戏时先等一个完整间隔，避免刚启动就消耗 Token
+                moNextAutoAt = now + MoAutoIntervalMin * 60f;
+                return;
+            }
+            if (now < moNextAutoAt) return;
+            moNextAutoAt = now + MoAutoIntervalMin * 60f;
+
+            if (momentsBusy || commentBusy) return;
+            if (members == null || members.Count == 0) return;
+            try { if (ParaTime.TotalMinutes <= 0.0) return; } catch { return; }
+            if (cfgKey == null || string.IsNullOrEmpty(cfgKey.Value) || cfgKey.Value.Trim().Length == 0) return;
+
+            Logger.LogInfo("[MOMENTS] auto-post timer triggered (" + MoAutoIntervalMin + "m)");
+            RefreshMoments();
         }
 
         private int MoCommentMaxTok
@@ -413,12 +455,13 @@ namespace ParaAIChat
         {
             return "你在为《Paralives》里的市民生成真实的微信朋友圈信息流。\n"
                 + "只输出 JSON 数组，3~4 条，紧凑输出（不要缩进、不要换行排版），每条字段：\n"
-                + "[{\"author\":\"名字\",\"event\":\"这条动态由什么引发，一句话\",\"shot\":\"selfie|scene|none\",\"text\":\"正文\",\"likes\":[\"名字\"],\"comments\":[{\"who\":\"名字\",\"to\":\"回复对象(评主楼留空)\",\"text\":\"评论\"}]}]\n"
+                + "[{\"author\":\"名字\",\"event\":\"这条动态由什么引发，一句话\",\"scene\":\"food|computer|sit|weather|street|hobby|home|selfie|none\",\"pose\":\"happy|food|tired|think|shy|angry|wave|cool\",\"text\":\"正文\",\"likes\":[\"名字\"],\"comments\":[{\"who\":\"名字\",\"to\":\"回复对象(评主楼留空)\",\"text\":\"评论\"}]}]\n"
                 + "要求：\n"
                 + "- **朋友圈是对外展示的生活日常切片，不是私聊记录的延续**：优先写各自独立的生活琐事——天气、咖啡/外卖/做饭、通勤路遇、听歌看剧、工作/学习疲惫、街边小猫、随手感慨、发呆轻吐槽等\n"
                 + "- **严禁把私密聊天、私密关系细节直接抖到公屏上**；下方如果给了「最近记得的事」，3~4 条里**最多只有 1 条**可以极其含蓄地借一点情绪余韵，其余必须是完全独立的新鲜生活日常，放心自由发挥生活细节\n"
                 + "- 想加表情就用 ♥ ★ ☺ ♪ ☀ 这几种单色符号，最多 1 个；不要用彩色 emoji（界面排不出来）\n"
-                + "- shot 决定配什么图：selfie=自拍；scene=随手拍眼前的东西或地方；none=不配图。最多一半带图，感慨/吐槽/随感一律 none\n"
+                + "- scene 决定去哪个 3D 片场配图：food=干饭/厨房；computer=电脑/书桌；sit=坐姿休闲；weather=天气/风景；street=出门/街拍；hobby=兴趣/才艺；home=宅家/客厅；selfie=自拍/穿搭；none=纯文字不配图。最多一半带图，纯感慨/吐槽一律 none\n"
+                + "- pose 决定拍照动作：happy/food/tired/think/shy/angry/wave/cool，需与正文情绪贴合\n"
                 + "- text 15~45 字，口语自然，**不要描述照片本身**（别写「看我的自拍」），图和文要互补\n"
                 + "- 每条带 1~2 条评论，短、口语、带各自口气；**如果是作者回复别人的评论，或某人接上一条评论的话，务必在 \"to\" 里填被回复人的名字**（直接评论主楼则 \"to\" 留空）\n"
                 + "- 日常正文与评论**句末不要加句号「。」**（问号、叹号、逗号正常用；只有表达无语、冷场或强忍生气时才刻意用句号）\n"
@@ -460,7 +503,9 @@ namespace ParaAIChat
             if (viewH < 120f) viewH = 120f;
             Rect view = new Rect(px, viewTop, pw, viewH);
             float cw = pw - 8f;
-            float contentH = 820f;
+            StudioLoadSpots();
+            float autoCardH = MoAutoPostOn ? 88f : 52f;
+            float contentH = 888f + autoCardH + 14f;
             moSetScroll = DragScroll("moSettings", view, moSetScroll, contentH);
             moSetScroll = GUI.BeginScrollView(view, moSetScroll, new Rect(0f, 0f, cw, contentH),
                                               false, false, GUIStyle.none, GUIStyle.none);
@@ -495,10 +540,52 @@ namespace ParaAIChat
                   }, "mo_photo");
             y += c1H + 14f;
 
+            // NPC 后台自动发朋友圈（默认关闭省 Token，开启后可按现实 15/30/60 分钟自动刷动态）
+            Rect autoCard = new Rect(0f, y, cw, autoCardH);
+            ApCard(autoCard);
+            GUI.Label(new Rect(14f, y + 7f, cw - 80f, 18f), "NPC 后台自动发朋友圈", St(13, WxInk, TextAnchor.MiddleLeft, true));
+            GUI.Label(new Rect(14f, y + 26f, cw - 80f, 16f),
+                MoAutoPostOn ? ("每 " + MoAutoIntervalMin + " 分钟（现实）自动刷动态") : "默认关闭（仅手动刷新，零额外消耗）", apSub);
+            ApSwitch(new Rect(cw - 60f, y + 12f, 46f, 26f), MoAutoPostOn,
+                delegate(bool v)
+                {
+                    cfgMoAutoPost.Value = v;
+                    moNextAutoAt = v ? (Time.realtimeSinceStartup + MoAutoIntervalMin * 60f) : -1f;
+                    Config.Save();
+                }, "mo_auto_post");
+            if (MoAutoPostOn)
+            {
+                int[] opts = new int[] { 15, 30, 60 };
+                float ow = (cw - 28f - 12f) / 3f;
+                for (int oi = 0; oi < opts.Length; oi++)
+                {
+                    Rect oR = new Rect(14f + oi * (ow + 6f), y + 52f, ow, 26f);
+                    bool hit = (MoAutoIntervalMin == opts[oi]);
+                    ApFill(oR, 13f, hit ? WxAcc : (darkMode ? new Color(1f, 1f, 1f, 0.08f) : new Color(0f, 0f, 0f, 0.05f)));
+                    GUI.Label(oR, opts[oi] + " 分钟", St(11, hit ? WxOnAcc : WxInk, TextAnchor.MiddleCenter, false));
+                    if (GUI.Button(oR, GUIContent.none, GUIStyle.none))
+                    {
+                        cfgMoAutoIntervalMin.Value = opts[oi];
+                        moNextAutoAt = Time.realtimeSinceStartup + opts[oi] * 60f;
+                        Config.Save();
+                    }
+                }
+            }
+            y += autoCardH + 14f;
+
             GUI.Label(new Rect(2f, y, cw - 4f, 34f),
                       "推理模型（如 Gemini 2.5/3）的 Token 包含思考过程，建议评论上限 2000~4000。带图动态已自动附带原图传给视觉模型。",
                       apHint);
             y += 40f;
+
+            // 快捷入口：直达独立「片场」App 管理多机位外景库，保持本设置页清爽不冗余
+            Rect stEntry = new Rect(0f, y, cw, 52f);
+            ApCard(stEntry);
+            GUI.Label(new Rect(14f, y + 7f, cw - 92f, 20f), "3D 虚拟片场外景库", St(13, WxInk, TextAnchor.MiddleLeft, true));
+            GUI.Label(new Rect(14f, y + 28f, cw - 92f, 16f),
+                "已收录 " + studioSpotList.Count + " 个机位 · 同标签随机抽签 · 支持站/坐/空镜", apSub);
+            ApButton(new Rect(cw - 76f, y + 11f, 64f, 30f), "去管理", delegate { OpenStudioApp(26); }, false);
+            y += 62f;
 
             ApSection(0f, y, "刷朋友圈动态提示词（可自由修改）"); y += 22f;
             float fBoxH = 236f;
@@ -795,6 +882,10 @@ namespace ParaAIChat
         private string meBio = "";
         private string meBoundKey = "";       // 绑定的游戏内市民 FileKey（空 = 不绑定 / OC 独立身份）
         private string meBoundName = "";      // 绑定的游戏内市民名字（用于显示与跨存档兜底匹配）
+        private string meBoundNick = "";      // 绑定市民的昵称：自动读捏人界面 NickName（无则留空，绝不自动填全名）
+        private readonly Dictionary<string, string> meBoundBios = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); // 绑定模式下按市民 FileKey 隔离各自的「我的人设」
+        private bool meFollowSelected = false;// 绑定模式下：点击游戏底部哪个市民，自动切换为 ta 的视角
+        private float meFollowNextAt = 0f;
         private bool meLoaded = false;
         private int momentSel = -1;
         private string momentInput = "";
@@ -899,13 +990,54 @@ namespace ParaAIChat
             return sb.ToString();
         }
 
+        // 读取游戏捏人界面（CAS）里为该市民设置的昵称；没设就返回空字符串，绝不用全名替代
+        private static string CharCasNickOf(AssetCharacter c)
+        {
+            if (c == null) return "";
+            try
+            {
+                AssetCharacterData d = c.Data;
+                if (d != null && d.HasNickName && !string.IsNullOrEmpty(d.NickName))
+                    return d.NickName.Trim();
+            }
+            catch { }
+            return "";
+        }
+
         private string MeName
         {
             get
             {
                 if (!meLoaded) LoadMe();
+                // 绑定市民时：优先返回捏人/自定义昵称 meBoundNick，未设则用绑定市民本名 meBoundName，
+                // 绝不覆盖用户手写的原始 OC 昵称 meName（解绑立刻恢复原名！）
+                if (HasBoundSelf)
+                {
+                    if (!string.IsNullOrEmpty(meBoundNick)) return meBoundNick.Trim();
+                    if (!string.IsNullOrEmpty(meBoundName)) return meBoundName.Trim();
+                }
                 return string.IsNullOrEmpty(meName) ? "我" : meName.Trim();
             }
+        }
+
+        private string GetEditableMeBio()
+        {
+            if (!meLoaded) LoadMe();
+            if (HasBoundSelf && !string.IsNullOrEmpty(meBoundKey))
+            {
+                string bv;
+                return meBoundBios.TryGetValue(meBoundKey, out bv) ? (bv ?? "") : "";
+            }
+            return meBio ?? "";
+        }
+
+        private void SetEditableMeBio(string val)
+        {
+            if (!meLoaded) LoadMe();
+            if (HasBoundSelf && !string.IsNullOrEmpty(meBoundKey))
+                meBoundBios[meBoundKey] = val ?? "";
+            else
+                meBio = val ?? "";
         }
 
         private string MeBio
@@ -913,6 +1045,12 @@ namespace ParaAIChat
             get
             {
                 if (!meLoaded) LoadMe();
+                if (HasBoundSelf && !string.IsNullOrEmpty(meBoundKey))
+                {
+                    string bv;
+                    if (meBoundBios.TryGetValue(meBoundKey, out bv)) return (bv ?? "").Trim();
+                    return "";
+                }
                 return meBio == null ? "" : meBio.Trim();
             }
         }
@@ -929,6 +1067,15 @@ namespace ParaAIChat
                 meBio = (o["bio"] == null) ? "" : (string)o["bio"];
                 meBoundKey = (o["boundKey"] == null) ? "" : (string)o["boundKey"];
                 meBoundName = (o["boundName"] == null) ? "" : (string)o["boundName"];
+                meBoundNick = (o["boundNick"] == null) ? "" : (string)o["boundNick"];
+                meFollowSelected = o["followSelected"] != null && (bool)o["followSelected"];
+                meBoundBios.Clear();
+                JObject bbo = o["boundBios"] as JObject;
+                if (bbo != null)
+                {
+                    foreach (JProperty bp in bbo.Properties())
+                        if (bp.Value != null) meBoundBios[bp.Name] = bp.Value.ToString();
+                }
             }
             catch (Exception e) { Logger.LogWarning("[AICHAT] load me: " + e.Message); }
         }
@@ -942,10 +1089,97 @@ namespace ParaAIChat
                 o["bio"] = meBio == null ? "" : meBio;
                 o["boundKey"] = meBoundKey == null ? "" : meBoundKey.Trim();
                 o["boundName"] = meBoundName == null ? "" : meBoundName.Trim();
+                o["boundNick"] = meBoundNick == null ? "" : meBoundNick.Trim();
+                o["followSelected"] = meFollowSelected;
+                JObject bbo = new JObject();
+                foreach (KeyValuePair<string, string> kv in meBoundBios)
+                    if (!string.IsNullOrEmpty(kv.Value)) bbo[kv.Key] = kv.Value;
+                o["boundBios"] = bbo;
                 File.WriteAllText(MePath(), o.ToString(), Encoding.UTF8);
-                Logger.LogInfo("[AICHAT] me saved: " + MeName + " bound=" + meBoundName);
+                Logger.LogInfo("[AICHAT] me saved: " + MeName + " bound=" + meBoundName + " follow=" + meFollowSelected);
             }
             catch (Exception e) { Logger.LogWarning("[AICHAT] save me: " + e.Message); }
+        }
+
+        // 获取游戏底部栏当前选中的市民（如点击范承则立刻返回范承）
+        private AssetCharacter GetGameSelectedChar()
+        {
+            try
+            {
+                PlayerManager pm = PlayerManager.Instance;
+                if (pm == null || pm.Players == null || pm.Players.Count == 0) return null;
+                Player p0 = pm.Players[0];
+                if (p0 == null || p0.SelectedCharactersGUID == null || p0.SelectedCharactersGUID.Count == 0) return null;
+                ulong g = p0.SelectedCharactersGUID[0];
+                if (g == 0UL || AssetManager.Instance == null) return null;
+                return AssetManager.Instance.GetCharacter(g);
+            }
+            catch { return null; }
+        }
+
+        // 绑定市民切换或解绑时立刻刷新私聊记录缓存与会话预览，确保各市民/未绑定 OC 视角聊天记录彻底隔离
+        private void OnBoundSelfChanged()
+        {
+            wxConv.Clear();
+            wxConvNext = 0f;
+            memKeyLoaded = "";
+            vecLastBlock = "";
+            if (chatWith != null)
+            {
+                if (IsBoundSelf(chatWith))
+                {
+                    chatWith = null;
+                    chat.Clear();
+                    if (page == 2) page = 14;
+                }
+                else
+                {
+                    LoadChat(chatWith);
+                }
+            }
+        }
+
+        // 挂在 Update：开启「跟随当前选中市民」时，每 0.35 秒轻检一次，点击游戏里别的市民就无缝切换视角
+        private void TickAutoFollowSelected()
+        {
+            if (!meLoaded) LoadMe();
+            if (!meFollowSelected) return;
+            float now = Time.realtimeSinceStartup;
+            if (now < meFollowNextAt) return;
+            meFollowNextAt = now + 0.35f;
+
+            AssetCharacter sel = GetGameSelectedChar();
+            if (sel == null) return;
+            string sk = FileKeyOf(sel);
+            string sn = NameOf(sel);
+            if (string.IsNullOrEmpty(sk) || string.IsNullOrEmpty(sn)) return;
+            if (string.Equals(sk, meBoundKey, StringComparison.OrdinalIgnoreCase)) return;
+
+            meBoundKey = sk;
+            meBoundName = sn;
+            meBoundNick = CharCasNickOf(sel); // 有捏人昵称就显示，没有就留空，绝不自动填全名
+            SaveMe();
+            Refresh();
+            OnBoundSelfChanged();
+            // 若当前正打开着刚切换成自己的那个市民的私聊，自动退回微信列表避免「自己给自己发私聊」
+            if (page == 2 && chatWith != null && IsBoundSelf(chatWith))
+                page = 14;
+            // 若当前在群聊（page == 6），自动更新群成员列表避免自己在 AI 发言池里
+            if (page == 6)
+            {
+                GroupDef gd = GroupFind(roomId);
+                if (gd != null)
+                {
+                    gcPick.Clear();
+                    roomCharCache.Clear();
+                    for (int gi = 0; gi < gd.members.Count; gi++)
+                    {
+                        AssetCharacter gc = RoomCharOf(gd.members[gi]);
+                        if (gc != null && !IsBoundSelf(gc)) gcPick.Add(gc);
+                    }
+                }
+            }
+            Logger.LogInfo("[AICHAT] auto-follow switched bound citizen -> " + sn + (string.IsNullOrEmpty(meBoundNick) ? "" : (" (nick=" + meBoundNick + ")")));
         }
 
         private void OpenMoments()
@@ -1078,7 +1312,7 @@ namespace ParaAIChat
             string recMem = RecentMemoryAll();
             List<string> moNames = new List<string>();
             for (int i = 0; i < members.Count && i < 10; i++)
-                if (!IsBoundSelf(members[i])) moNames.Add(NameOf(members[i]));
+                if (!IsBoundSelf(members[i]) && !IsCharDead(members[i])) moNames.Add(NameOf(members[i]));
             string[] moActive = moNames.ToArray();
 
             StringBuilder user = new StringBuilder();
@@ -1089,7 +1323,7 @@ namespace ParaAIChat
             user.Append("【家里的市民（Char）】\n");
             for (int i = 0; i < members.Count && i < 10; i++)
             {
-                if (IsBoundSelf(members[i])) continue;
+                if (IsBoundSelf(members[i]) || IsCharDead(members[i])) continue;
                 user.Append(ShortCard(members[i]));
             }
             string wbMo1 = WbCollectBlock(recMem, "", 1, true, null, moActive);
@@ -1128,14 +1362,18 @@ namespace ParaAIChat
             // 现在新的插到最前面，老的留着，最多存 80 条。
             List<Moment> fresh = new List<Moment>();
             long nowAt = DateTimeOffset.Now.ToUnixTimeSeconds();
-            List<string> shots = new List<string>();
+            List<string> scenes = new List<string>();
+            List<string> poses = new List<string>();
             for (int i = 0; i < arr.Count; i++)
             {
                 Moment m = new Moment();
                 m.author = (arr[i]["author"] == null) ? "" : (string)arr[i]["author"];
                 m.text = (arr[i]["text"] == null) ? "" : (string)arr[i]["text"];
-                string shot = (arr[i]["shot"] == null) ? "none" : ((string)arr[i]["shot"]).Trim().ToLower();
-                if (shot != "selfie" && shot != "scene") shot = "none";
+                string rawShot = (arr[i]["shot"] == null) ? "" : ((string)arr[i]["shot"]).Trim().ToLower();
+                string rawScene = (arr[i]["scene"] == null) ? "" : ((string)arr[i]["scene"]).Trim().ToLower();
+                string rawPose = (arr[i]["pose"] == null) ? "" : ((string)arr[i]["pose"]).Trim().ToLower();
+                string sceneKey = StudioInferScene(rawScene, rawShot, m.text);
+                string poseTag = StudioInferPose(rawPose, m.text);
                 JArray likes = arr[i]["likes"] as JArray;
                 if (likes != null)
                 {
@@ -1172,18 +1410,19 @@ namespace ParaAIChat
                 {
                     m.at = nowAt - fresh.Count;
                     fresh.Add(m);
-                    shots.Add(shot);
+                    scenes.Add(sceneKey);
+                    poses.Add(poseTag);
                 }
             }
             if (fresh.Count == 0) { momentsErr = "这一轮是空的，再点一次"; yield break; }
 
-            // 配图数量兜底：模型偶尔不听话全给了 shot，这里再压一半上限，
-            // 免得又变成「每条都配图」。
+            // 配图数量兜底：模型偶尔不听话全给了图，这里压一半上限，免得每条都硬配图
             int maxImg = Mathf.Max(1, (fresh.Count + 1) / 2);
             int withImg = 0;
+            string tsTag = DateTime.Now.ToString("MMddHHmmss");
             for (int i = 0; i < fresh.Count && MomentsPhotoOn; i++)
             {
-                if (shots[i] == "none") continue;
+                if (scenes[i] == "none") continue;
                 if (withImg >= maxImg) continue;
                 AssetCharacter mc = MemberByName(fresh[i].author);
                 if (mc == null)
@@ -1191,15 +1430,20 @@ namespace ParaAIChat
                     Logger.LogInfo("[AICHAT] moment author not matched: [" + fresh[i].author + "]");
                     continue;
                 }
-                string fn = "p" + i + "_" + FileKeyOf(mc) + ".png";
-                bool selfie = (shots[i] == "selfie");
-                // 拍不到就留空，不再退回官方头像 —— 宁可纯文字，也别硬凑一张不相干的图
-                if (CaptureCharacterShot(mc, fn, selfie)) { fresh[i].img = fn; withImg++; }
+                string fn = "p" + tsTag + "_" + i + "_" + FileKeyOf(mc) + ".png";
+                Texture2D dummyPv;
+                // 走 3D 虚拟片场 + 按朋友圈内容智能导演动作（未标点则走正脸防穿墙柔光实拍；不在场就留空纯文字）
+                if (CaptureMomentStudioShot(mc, fn, scenes[i], poses[i], fresh[i].text, out dummyPv))
+                {
+                    if (dummyPv != null) { try { Destroy(dummyPv); } catch { } }
+                    fresh[i].img = fn;
+                    withImg++;
+                }
             }
             moments.InsertRange(0, fresh);
             if (moments.Count > 80) moments.RemoveRange(80, moments.Count - 80);
             Logger.LogInfo("[AICHAT] moments: " + fresh.Count + " new, " + moments.Count + " total, image plan "
-                + shots.FindAll(x => x != "none").Count + ", captured " + withImg);
+                + scenes.FindAll(x => x != "none").Count + ", captured " + withImg);
 
             momentsStamp = DateTime.Now.ToString("MM-dd HH:mm");
             momentsScroll = Vector2.zero;
@@ -1214,8 +1458,8 @@ namespace ParaAIChat
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < members.Count && i < 10; i++)
             {
-                if (IsBoundSelf(members[i])) continue;
-                string k = FileKeyOf(members[i]);
+                if (IsBoundSelf(members[i]) || IsCharDead(members[i])) continue;
+                string k = MemScopeKeyOf(members[i]);
                 if (k.Length == 0) continue;
                 MemLoad(k, false);
                 StringBuilder one = new StringBuilder();

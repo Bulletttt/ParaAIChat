@@ -105,9 +105,23 @@ namespace ParaAIChat
         }
 
         // ================= 聊天记录 =================
+        // 未绑定市民（OC 模式）沿用原 <FileKey>.json 零迁移丢失；
+        // 绑定市民后按「当前扮演的市民 × 对方市民」彻底隔离（b_<selfKey>_<targetKey>.json），绝不把未绑定 OC 或其他市民的历史记录混进当前市民视角！
         private string ChatPath(AssetCharacter c)
         {
+            if (HasBoundSelf && !string.IsNullOrEmpty(meBoundKey))
+                return Path.Combine(ChatDir, "b_" + meBoundKey + "_" + FileKeyOf(c) + ".json");
             return Path.Combine(ChatDir, FileKeyOf(c) + ".json");
+        }
+
+        // 绑定市民后，私聊长期记忆 / 向量召回同样按「当前扮演的市民 × 对方市民」隔离，绝不把未绑定 OC 或其他市民的记忆混进当前市民视角
+        private string MemScopeKeyOf(AssetCharacter c)
+        {
+            if (c == null) return "";
+            string tk = FileKeyOf(c);
+            if (HasBoundSelf && !string.IsNullOrEmpty(meBoundKey))
+                return "b_" + meBoundKey + "_" + tk;
+            return tk;
         }
 
         // GUID 是游戏里的资产 ID，重启 / 换存档后不一定认得回来。
@@ -117,6 +131,8 @@ namespace ParaAIChat
         {
             string n = NameOf(c);
             if (IsPlaceholderName(n)) return null;
+            if (HasBoundSelf && !string.IsNullOrEmpty(meBoundName))
+                return Path.Combine(ChatDir, "bn_" + SafeName(meBoundName) + "_" + SafeName(n) + ".json");
             return Path.Combine(ChatDir, "n_" + SafeName(n) + ".json");
         }
 
@@ -132,12 +148,13 @@ namespace ParaAIChat
                 {
                     string np = ChatNamePath(c);
                     if (np != null && File.Exists(np)) p = np;
-                    else
+                    else if (!HasBoundSelf)
                     {
                         string leg = LegacyPathOf(ChatDir, ".json", c);
                         if (leg == null || !File.Exists(leg)) return;
                         p = leg;
                     }
+                    else return;
                 }
                 JArray arr = JArray.Parse(File.ReadAllText(p, Encoding.UTF8));
                 for (int i = 0; i < arr.Count; i++)

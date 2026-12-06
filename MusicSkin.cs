@@ -1069,12 +1069,20 @@ namespace ParaAIChat
 
             Song s = (muIdx >= 0 && muIdx < muSongs.Count) ? muSongs[muIdx] : null;
             float cs = 38f;
-            Rect cr = new Rect(px + 8f, y + (h - cs) * 0.5f, cs, cs);
-            // 严格同心的黑胶外圈 + 圆形封面（不再歪斜）
+            Rect cr = new Rect(Mathf.Round(px + 8f), Mathf.Round(y + (h - cs) * 0.5f), cs, cs);
+            // 严格同心的黑胶外圈 + 圆形封面（像素对齐 + 2× AA 同心黑胶环叠盖，绝不偏心）
             ApFill(cr, cs * 0.5f, new Color(0.09f, 0.09f, 0.11f, 1f));
             Texture2D cov = s != null ? NsDiscCover(s) : null;
             if (cov != null)
                 GUI.DrawTexture(new Rect(cr.x + 3f, cr.y + 3f, cs - 6f, cs - 6f), cov, ScaleMode.StretchToFill, true);
+            VoiceEnsureUiIcons();
+            if (voiceRingTex != null)
+            {
+                Color prevC = GUI.color;
+                GUI.color = new Color(0.09f, 0.09f, 0.11f, 1f);
+                GUI.DrawTexture(cr, voiceRingTex, ScaleMode.ScaleToFit);
+                GUI.color = prevC;
+            }
 
             nT14.normal.textColor = miniInk;
             // 右边要给「队列图标 + 播放按钮」留出 92px，不然歌名会压在图标上

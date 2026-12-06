@@ -24,7 +24,7 @@ namespace ParaAIChat
 
         // 主屏八个 app 的图标名，顺序必须和 PhoneHome.Apps 一致
         private static readonly string[] AppIcNames =
-        { "messages-square", "audio-lines", "images", "notebook-pen", "user-round", "settings", "compass", "book-user" };
+        { "messages-square", "audio-lines", "images", "notebook-pen", "user-round", "settings", "compass", "book-user", "camera" };
 
         // 微信壳用到的图标
         private static readonly string[] WxTabIcNames =
@@ -132,7 +132,7 @@ namespace ParaAIChat
 
         // ==================== 统一组件层 ====================
 
-        private GUIStyle apTitle, apBody, apSub, apHint, apBtn, apInput, apArea, apGhost;
+        private GUIStyle apTitle, apBody, apSub, apHint, apBtn, apInput, apMultiInput, apArea, apGhost;
         private GUIStyle apRight, apCenter, apGroup, apEmptyTx, apAvatarTx;
         private GUIStyle apSegOn, apSegOff, apBtnInk, apRowOn, apRowOff, apRowSubOn, apRowSubOff;
         private Texture2D apDot, apAvatarSq;
@@ -213,6 +213,8 @@ namespace ParaAIChat
             apHint.clipping = TextClipping.Overflow;
             apBtn = St(14, WxOnAcc, TextAnchor.MiddleCenter, false);
             apInput = St(14, WxInk, TextAnchor.MiddleLeft, false);
+            apMultiInput = St(14, WxInk, TextAnchor.UpperLeft, true);
+            apMultiInput.clipping = TextClipping.Clip;
             apArea = St(13, WxInk, TextAnchor.UpperLeft, true);
             apRight = St(12, WxLabel, TextAnchor.MiddleRight, false);
             apCenter = St(12, WxLabel, TextAnchor.MiddleCenter, false);
@@ -352,8 +354,129 @@ namespace ParaAIChat
         private void ApGhostTx(Rect r, string text, string cur)
         {
             if (!string.IsNullOrEmpty(cur) || string.IsNullOrEmpty(text)) return;
+            // 光标点击聚焦该输入框，或正在用输入法打拼音时，立刻隐藏占位文案防止文字重叠
+            if (GUIUtility.keyboardControl != 0)
+            {
+                try
+                {
+                    TextEditor te = GUIUtility.GetStateObject(typeof(TextEditor), GUIUtility.keyboardControl) as TextEditor;
+                    if (te != null && te.position.width > 1f && te.position.Overlaps(r)) return;
+                }
+                catch { }
+                if (!string.IsNullOrEmpty(Input.compositionString)) return;
+            }
             if (apGhost != null) apGhost.clipping = TextClipping.Clip;
             GUI.Label(r, text, apGhost);
+        }
+
+        private readonly Dictionary<string, Vector2> apAutoInScroll = new Dictionary<string, Vector2>();
+        private readonly Dictionary<string, int> apAutoInLastLen = new Dictionary<string, int>();
+
+        // 根据输入内容（含中文输入法拼音预编辑串）动态计算多行输入框高度，随文字自动向上叠高
+        private float ApCalcAutoInputH(string text, float textW, float minH, float maxH)
+        {
+            BuildAppUi();
+            if (apMultiInput == null) return minH;
+            float lh1 = Mathf.Max(16f, apMultiInput.CalcHeight(new GUIContent("啊"), 100f));
+            float padY = Mathf.Max(7f, Mathf.Round((minH - lh1) * 0.5f));
+            string s = text ?? "";
+            if (!string.IsNullOrEmpty(Input.compositionString)) s = s + Input.compositionString;
+            if (s.Trim().Length == 0) return minH;
+            // 若末尾带换行符，补一个空格确保 CalcHeight 算上新行高度
+            if (s[s.Length - 1] == '\n') s = s + " ";
+            float w = Mathf.Max(40f, textW);
+            float th = apMultiInput.CalcHeight(new GUIContent(s), w);
+            return Mathf.Clamp(Mathf.Ceil(th + padY * 2f + 2f), minH, maxH);
+        }
+
+        // 通用多行自适应输入框：单行光标垂直居中、超上限自动滚动到底部、支持滚轮回看、Enter发送/Shift+Enter换行
+        private void ApDrawAutoInput(Rect boxR, string ctrlName, ref string text, string placeholder, int maxLen,
+            float minH, bool allowEnterSend, out bool enterPressed)
+        {
+            BuildAppUi();
+            string prev = text ?? "";
+            bool focused = GUI.GetNameOfFocusedControl() == ctrlName;
+            float radius = boxR.height > minH + 4f ? 15f : Mathf.Min(21f, minH * 0.5f);
+            ApField(boxR, radius, focused);
+
+            float lh1 = Mathf.Max(16f, apMultiInput.CalcHeight(new GUIContent("啊"), 100f));
+            float padY = Mathf.Max(7f, Mathf.Round((minH - lh1) * 0.5f));
+            float innerW = Mathf.Max(40f, boxR.width - 26f);
+            float innerH = Mathf.Max(lh1 + 2f, boxR.height - padY * 2f);
+
+            string meas = prev;
+            if (focused && !string.IsNullOrEmpty(Input.compositionString)) meas = meas + Input.compositionString;
+            if (meas.Length > 0 && meas[meas.Length - 1] == '\n') meas = meas + " ";
+            float contentH = (meas.Length > 0) ? apMultiInput.CalcHeight(new GUIContent(meas), innerW) : lh1;
+
+            bool isReturnKey = Event.current.type == EventType.KeyDown
+                && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter)
+                && !Event.current.shift
+                && focused;
+            bool isStrayNewlineChar = Event.current.type == EventType.KeyDown
+                && (Event.current.character == '\n' || Event.current.character == '\r')
+                && !Event.current.shift
+                && focused;
+            // 非 Shift 下的裸 '\n'/'\r' 字符事件一律吞掉（不管 allowEnterSend 当前是否为 true），
+            // 彻底杜绝回车发送清空 roomInput / 置 roomBusy=true 后，紧随其后的第 2 个 '\n' 字符事件漏进 TextArea！
+            if (isStrayNewlineChar) Event.current.Use();
+            if (isReturnKey && allowEnterSend) Event.current.Use();
+            enterPressed = isReturnKey && allowEnterSend;
+
+            // 发送清空后（prev 为空或仅残留空白）立刻复位 TextEditor 光标与滚动偏移，确保单行光标立即可见！
+            if (focused && prev.Trim().Length == 0)
+            {
+                if (prev.Length > 0) { prev = ""; text = ""; }
+                try
+                {
+                    TextEditor te0 = GUIUtility.GetStateObject(typeof(TextEditor), GUIUtility.keyboardControl) as TextEditor;
+                    if (te0 != null && (te0.cursorIndex != 0 || te0.selectIndex != 0 || te0.scrollOffset.sqrMagnitude > 0.01f))
+                    {
+                        te0.cursorIndex = 0;
+                        te0.selectIndex = 0;
+                        te0.scrollOffset = Vector2.zero;
+                    }
+                }
+                catch { }
+            }
+
+            Rect viewR = new Rect(boxR.x + 14f, boxR.y + padY, innerW, innerH);
+            ApGhostTx(new Rect(viewR.x, viewR.y, innerW, lh1 + 2f), placeholder, prev);
+
+            // 始终统一走 BeginScrollView，严禁在 BeginScrollView 与裸 TextArea 间条件切换！
+            // 条件切换会改变 TextArea 的 IMGUI controlID，导致打字换行或中文输入法组合时焦点/光标跳丢！
+            Vector2 sc;
+            if (!apAutoInScroll.TryGetValue(ctrlName, out sc)) sc = Vector2.zero;
+            int lastLen;
+            if (!apAutoInLastLen.TryGetValue(ctrlName, out lastLen)) lastLen = -1;
+
+            bool needScroll = contentH > innerH + 1f;
+            float canvasH = needScroll ? (contentH + 6f) : innerH;
+            if (!needScroll)
+                sc = Vector2.zero;
+            else if (focused && (prev.Length != lastLen || !string.IsNullOrEmpty(Input.compositionString)))
+                sc.y = Mathf.Max(0f, canvasH - innerH);
+
+            sc = GUI.BeginScrollView(viewR, sc, new Rect(0f, 0f, innerW, canvasH), false, false, GUIStyle.none, GUIStyle.none);
+            GUI.SetNextControlName(ctrlName);
+            text = GUI.TextArea(new Rect(0f, 0f, innerW, canvasH), prev, maxLen, apMultiInput);
+            GUI.EndScrollView();
+
+            if (focused)
+            {
+                try
+                {
+                    TextEditor te = GUIUtility.GetStateObject(typeof(TextEditor), GUIUtility.keyboardControl) as TextEditor;
+                    if (te != null && te.scrollOffset.sqrMagnitude > 0.01f) te.scrollOffset = Vector2.zero;
+                }
+                catch { }
+            }
+            if (!needScroll)
+                sc = Vector2.zero;
+            else if (text != null && text.Length != prev.Length)
+                sc.y = Mathf.Max(0f, canvasH - innerH);
+            apAutoInScroll[ctrlName] = sc;
+            apAutoInLastLen[ctrlName] = text != null ? text.Length : 0;
         }
 
         private void ApLine(float x, float y, float w)
@@ -379,16 +502,17 @@ namespace ParaAIChat
             if (GUI.Button(new Rect(px - 7f, top - 7f, 44f, 44f), GUIContent.none, GUIStyle.none) && onBack != null)
                 onBack();
             float w = (PanelRect.width > 10f ? PanelRect.width : PW) - PAD * 2f - 46f;
-            GUI.Label(new Rect(px + 42f, top - 2f, w, 24f), title, apTitle);
+            bool hasSub = !string.IsNullOrEmpty(sub);
+            GUI.Label(new Rect(px + 42f, hasSub ? (top - 2f) : (top + 3f), w, 24f), title, apTitle);
             // 17 号标题在 24 高的框里垂直居中，实际占到 top+20 左右；
             // 副标题原来也从 top+20 开始，两行字正好贴在一起，看着像叠了。
-            if (!string.IsNullOrEmpty(sub))
+            if (hasSub)
                 GUI.Label(new Rect(px + 42f, top + 23f, w, 16f), sub, apSub);
         }
 
         private void ApSection(float x, float y, string text)
         {
-            GUI.Label(new Rect(x, y, 200f, 18f), text, apGroup);
+            GUI.Label(new Rect(x, y, PW - PAD * 2f, 18f), text, apGroup);
         }
 
         private void ApButton(Rect r, string text, Action act, bool primary)
@@ -576,6 +700,7 @@ namespace ParaAIChat
         // ==================== 设置 ====================
 
         private Vector2 setScroll = Vector2.zero;
+        private int setSub = 0; // 0=Bento主屏, 1=外观与壁纸, 2=聊天行为, 3=游戏联动, 4=通知记录
 
         private void UiSettings(float top)
         {
@@ -593,154 +718,169 @@ namespace ParaAIChat
                 return;
             }
 
-            // 标题栏固定，内容整页可滚：设置项只会越加越多（AI、记忆、语音都还没进来）
-            ApBack(top + 6f, "设置", "AI、外观、背景与数据", delegate { page = 0; });
+            if (setSub == 1) { DrawSettingsLookSub(top, px, pw); return; }
+            if (setSub == 2) { DrawSettingsChatSub(top, px, pw); return; }
+            if (setSub == 3) { DrawSettingsLinkSub(top, px, pw); return; }
+            if (setSub == 4) { DrawSettingsNotiSub(top, px, pw); return; }
 
-            float viewTop = top + 56f;
-            float viewH = H - (viewTop - PanelRect.y) - 8f;
-            if (viewH < 100f) viewH = 100f;
+            // ==================== 方案 F：不对称 Bento 网格主屏（一屏清爽，零冗长滚屏） ====================
+            ApBack(top + 6f, "设置", "", delegate { page = 0; });
+
+            float y = top + 54f;
+
+            // 1) 顶部主卡：接口与声纹（纯净主题色主视觉 + 双直达胶囊）
+            float heroH = 114f;
+            Rect heroR = new Rect(px, y, pw, heroH);
+            ApFill(heroR, 18f, WxAcc);
+
+            bool apiOk = (cfgKey != null && !string.IsNullOrEmpty((cfgKey.Value ?? "").Trim()));
+            ApFill(new Rect(heroR.x + 14f, heroR.y + 15f, 7f, 7f), 3.5f,
+                apiOk ? new Color(0.29f, 0.87f, 0.50f, 1f) : new Color(1f, 0.78f, 0.25f, 1f));
+            GUI.Label(new Rect(heroR.x + 26f, heroR.y + 10f, 110f, 18f),
+                apiOk ? "AI 已就绪" : "待配置接口", St(11, new Color(1f, 1f, 1f, 0.90f), TextAnchor.MiddleLeft, false));
+            string shortModel = WxClip(ApiStatusLine(), 18);
+            GUI.Label(new Rect(heroR.x + 130f, heroR.y + 10f, heroR.width - 144f, 18f),
+                shortModel, St(10, new Color(1f, 1f, 1f, 0.82f), TextAnchor.MiddleRight, false));
+
+            GUI.Label(new Rect(heroR.x + 14f, heroR.y + 34f, heroR.width - 28f, 24f),
+                "接口与声纹", St(16, WxOnAcc, TextAnchor.MiddleLeft, false));
+
+            float hbW = (heroR.width - 36f) * 0.5f;
+            float hbY = heroR.yMax - 42f;
+            Rect hApiR = new Rect(heroR.x + 14f, hbY, hbW, 30f);
+            ApFill(hApiR, 11f, new Color(1f, 1f, 1f, 0.18f));
+            GUI.Label(new Rect(hApiR.x + 10f, hApiR.y, hApiR.width - 26f, hApiR.height), "对话接口",
+                St(12, WxOnAcc, TextAnchor.MiddleLeft, false));
+            IcDraw(new Rect(hApiR.xMax - 20f, hApiR.y + 9f, 12f, 12f), "chevron-right", WxOnAcc);
+            if (GUI.Button(hApiR, GUIContent.none, GUIStyle.none)) OpenApiPage();
+
+            Rect hVocR = new Rect(hApiR.xMax + 8f, hbY, hbW, 30f);
+            ApFill(hVocR, 11f, new Color(1f, 1f, 1f, 0.18f));
+            string vLabel = VoiceReady() ? VoiceProvShort[VoiceProvider()] : "角色语音";
+            GUI.Label(new Rect(hVocR.x + 10f, hVocR.y, hVocR.width - 26f, hVocR.height), vLabel,
+                St(12, WxOnAcc, TextAnchor.MiddleLeft, false));
+            IcDraw(new Rect(hVocR.xMax - 20f, hVocR.y + 9f, 12f, 12f), "chevron-right", WxOnAcc);
+            if (GUI.Button(hVocR, GUIContent.none, GUIStyle.none)) OpenVoiceSettingsPage(9, selected);
+
+            y += heroH + 10f;
+
+            // 2) 中间不对称 Bento 双列：左侧「外观与壁纸」竖卡 + 右侧「聊天行为 / 游戏联动」双卡
+            float bentoH = 166f;
+            float leftW = Mathf.Round((pw - 10f) * 0.50f);
+            float rightW = pw - 10f - leftW;
+
+            Rect lookR = new Rect(px, y, leftW, bentoH);
+            ApCard(lookR);
+            GUI.Label(new Rect(lookR.x + 14f, lookR.y + 13f, lookR.width - 28f, 16f), "外观与壁纸", apSub);
+            string skinNm = (uiSkin >= 0 && uiSkin < UiSkinNames.Length) ? UiSkinNames[uiSkin] : "默认";
+            GUI.Label(new Rect(lookR.x + 14f, lookR.y + 33f, lookR.width - 28f, 24f),
+                skinNm, St(15, WxInk, TextAnchor.MiddleLeft, false));
+
+            // 4 颗主题色板预览点
+            Color[] swCols = new Color[]
+            {
+                WxAcc,
+                new Color(0.96f, 0.62f, 0.04f, 1f),
+                new Color(0.92f, 0.28f, 0.60f, 1f),
+                darkMode ? new Color(0.88f, 0.90f, 0.94f, 1f) : new Color(0.12f, 0.14f, 0.18f, 1f)
+            };
+            for (int si = 0; si < swCols.Length; si++)
+            {
+                Rect swR = new Rect(lookR.x + 14f + si * 23f, lookR.y + 76f, 18f, 18f);
+                ApFill(swR, 9f, swCols[si]);
+            }
+
+            string szLbl = sc < 0.95f ? "小" : (sc < 1.1f ? "中" : "大");
+            GUI.Label(new Rect(lookR.x + 14f, lookR.yMax - 30f, lookR.width - 38f, 18f),
+                (darkMode ? "夜间" : "日间") + " · " + szLbl, apSub);
+            IcDraw(new Rect(lookR.xMax - 24f, lookR.yMax - 27f, 12f, 12f), "chevron-right", WxDim);
+            if (GUI.Button(lookR, GUIContent.none, GUIStyle.none)) { setSub = 1; setScroll = Vector2.zero; }
+
+            // 右上：聊天行为
+            float halfH = (bentoH - 10f) * 0.5f;
+            Rect chatR = new Rect(lookR.xMax + 10f, y, rightW, halfH);
+            ApCard(chatR);
+            GUI.Label(new Rect(chatR.x + 13f, chatR.y + 13f, chatR.width - 36f, 20f),
+                "聊天行为", St(13, WxInk, TextAnchor.MiddleLeft, false));
+            IcDraw(new Rect(chatR.xMax - 24f, chatR.y + 17f, 12f, 12f), "chevron-right", WxDim);
+            int st0 = (replyStyleCfg == null) ? 1 : Mathf.Clamp(replyStyleCfg.Value, 0, 2);
+            string stLbl = st0 == 0 ? "话多" : (st0 == 2 ? "冷淡" : "正常");
+            GUI.Label(new Rect(chatR.x + 13f, chatR.yMax - 28f, chatR.width - 26f, 18f),
+                stLbl + (ChatBubbleAvatarOn ? " · 带头像" : " · 极简"), apSub);
+            if (GUI.Button(chatR, GUIContent.none, GUIStyle.none)) { setSub = 2; setScroll = Vector2.zero; }
+
+            // 右下：游戏联动
+            Rect linkR = new Rect(lookR.xMax + 10f, chatR.yMax + 10f, rightW, halfH);
+            ApCard(linkR);
+            GUI.Label(new Rect(linkR.x + 13f, linkR.y + 13f, linkR.width - 36f, 20f),
+                "游戏联动", St(13, WxInk, TextAnchor.MiddleLeft, false));
+            IcDraw(new Rect(linkR.xMax - 24f, linkR.y + 17f, 12f, 12f), "chevron-right", WxDim);
+            string lkSub = ProactiveOn ? ("主动 " + ProactiveCooldownMin + "分") : "主动关闭";
+            if (FeedbackEmotionOn || FeedbackRelationOn) lkSub += " · 反哺开";
+            GUI.Label(new Rect(linkR.x + 13f, linkR.yMax - 28f, linkR.width - 26f, 18f), lkSub, apSub);
+            if (GUI.Button(linkR, GUIContent.none, GUIStyle.none)) { setSub = 3; setScroll = Vector2.zero; }
+
+            y += bentoH + 10f;
+
+            // 3) 底部 2×2 迷你卡片网格：朋友圈 / 通知记录 / 诊断 / 数据目录
+            float mw = (pw - 10f) * 0.5f;
+            float mh = 48f;
+            DrawSettingsMiniTile(new Rect(px, y, mw, mh), "朋友圈", MoAutoPostOn ? (MoAutoIntervalMin + "分") : "手动",
+                delegate { OpenMomentsSettings(9); });
+            DrawSettingsMiniTile(new Rect(px + mw + 10f, y, mw, mh), "通知记录", fbHistory.Count.ToString(),
+                delegate { setSub = 4; setScroll = Vector2.zero; });
+            y += mh + 10f;
+
+            string diagShort = DiagStatusLine();
+            if (diagShort.Length > 6) diagShort = diagShort.Contains("正常") ? "正常" : "查看";
+            DrawSettingsMiniTile(new Rect(px, y, mw, mh), "诊断", diagShort,
+                delegate { OpenDiagPage(); });
+            DrawSettingsMiniTile(new Rect(px + mw + 10f, y, mw, mh), "数据目录", "",
+                delegate { OpenDataFolder(); });
+        }
+
+        private void DrawSettingsMiniTile(Rect r, string title, string val, Action onClick)
+        {
+            ApCard(r);
+            GUI.Label(new Rect(r.x + 13f, r.y, r.width - 66f, r.height),
+                title, St(13, WxInk, TextAnchor.MiddleLeft, false));
+            if (!string.IsNullOrEmpty(val))
+                GUI.Label(new Rect(r.xMax - 76f, r.y, 50f, r.height),
+                    val, St(11, WxSub, TextAnchor.MiddleRight, false));
+            IcDraw(new Rect(r.xMax - 22f, Mathf.Round(r.y + (r.height - 12f) * 0.5f), 12f, 12f), "chevron-right", WxDim);
+            if (GUI.Button(r, GUIContent.none, GUIStyle.none) && onClick != null) onClick();
+        }
+
+        // ---------- 子页 1：外观与壁纸 ----------
+        private void DrawSettingsLookSub(float top, float px, float pw)
+        {
+            ApBack(top + 6f, "外观与壁纸", "", delegate { hkCapture = false; setSub = 0; setScroll = Vector2.zero; });
+
+            float viewTop = top + 54f;
+            float viewH = H - (viewTop - PanelRect.y) - 10f;
+            if (viewH < 120f) viewH = 120f;
             Rect view = new Rect(px, viewTop, pw, viewH);
-            float cw = pw - 8f;
-            float histExtra = fbHistoryOpen ? (48f + Mathf.Min(fbHistory.Count, 8) * 44f + (fbHistory.Count == 0 ? 34f : 0f)) : 0f;
-            float contentH = 1572f + histExtra;
-            setScroll = DragScroll("settings", view, setScroll, contentH);
-            setScroll = GUI.BeginScrollView(view, setScroll, new Rect(0f, 0f, cw, contentH),
-                                            false, false, GUIStyle.none, GUIStyle.none);
+            float cw = pw - 6f;
+
+            BgInit(); BgTick();
+            float c1 = 350f;
+            float c2 = bgEnabled ? 316f : 48f;
+            float contentH = c1 + 18f + 22f + c2 + 10f + 82f;
+            setScroll = DragScroll("set_look", view, setScroll, contentH);
+            setScroll = GUI.BeginScrollView(view, setScroll, new Rect(0f, 0f, cw, Mathf.Max(viewH, contentH)),
+                false, false, GUIStyle.none, GUIStyle.none);
 
             float y = 2f;
-
-            ApSection(0f, y, "AI 对话"); y += 22f;
-            ApIconRow(new Rect(0f, y, cw, 58f), "messages-square", "对话接口",
-                      ApiStatusLine() + " · 地址、Key、模型都在这填",
-                      delegate { OpenApiPage(); });
-            y += 68f;
-            ApIconRow(new Rect(0f, y, cw, 58f), "camera", "朋友圈设置",
-                      "评论上限 " + MoCommentMaxTok + " · 提示词可自定义",
-                      delegate { OpenMomentsSettings(9); });
-            y += 68f;
-            ApIconRow(new Rect(0f, y, cw, 58f), "search", "诊断与报错",
-                      DiagStatusLine(),
-                      delegate { OpenDiagPage(); });
-            y += 68f;
-
-            // 聊天行为：发送方式 + 回复风格
-            float cChat = 148f;
-            ApCard(new Rect(0f, y, cw, cChat));
-            GUI.Label(new Rect(16f, y + 12f, 180f, 22f), "发送后自动回复", apBody);
-            ApSwitch(new Rect(cw - 62f, y + 10f, 46f, 28f), AutoReplyOnSend,
-                  delegate (bool v)
-                  {
-                      if (autoReplyCfg != null) { autoReplyCfg.Value = v; Config.Save(); }
-                  }, "set_autoreply");
-            ApLine(16f, y + 46f, cw - 32f);
-            GUI.Label(new Rect(16f, y + 56f, 150f, 22f), "回复风格", apBody);
-            int st = (replyStyleCfg == null) ? 1 : Mathf.Clamp(replyStyleCfg.Value, 0, 2);
-            ApSeg(new Rect(cw - 190f, y + 54f, 174f, 28f), new string[] { "话多", "正常", "冷淡" }, st,
-                  delegate (int i)
-                  {
-                      if (replyStyleCfg != null) { replyStyleCfg.Value = i; Config.Save(); }
-                  });
-            ApLine(16f, y + 92f, cw - 32f);
-            GUI.Label(new Rect(16f, y + 102f, 180f, 22f), "抢话过滤", apBody);
-            bool strict = (gcStrictCfg == null) || gcStrictCfg.Value;
-            ApSwitch(new Rect(cw - 62f, y + 100f, 46f, 28f), strict,
-                  delegate (bool v)
-                  {
-                      if (gcStrictCfg != null) { gcStrictCfg.Value = v; Config.Save(); }
-                  }, "set_strict");
-            y += cChat + 18f;
-
-            // 主动互动与游戏本体反哺
-            ApSection(0f, y, "主动互动与游戏联动"); y += 22f;
-            float histListH = fbHistoryOpen
-                ? (36f + (fbHistory.Count == 0 ? 34f : Mathf.Min(fbHistory.Count, 8) * 44f))
-                : 0f;
-            float cLink = 240f + histListH;
-            ApCard(new Rect(0f, y, cw, cLink));
-            GUI.Label(new Rect(16f, y + 12f, 180f, 22f), "市民主动发微信", apBody);
-            ApSwitch(new Rect(cw - 62f, y + 10f, 46f, 28f), ProactiveOn,
-                  delegate (bool v) { InitProactiveCfg(); cfgProactiveOn.Value = v; Config.Save(); }, "set_pro_on");
-            ApLine(16f, y + 46f, cw - 32f);
-
-            GUI.Label(new Rect(16f, y + 56f, 110f, 22f), "主动冷却", apBody);
-            int[] cds = new int[] { 3, 8, 15, 30 };
-            int cdIdx = 1;
-            int curCd = ProactiveCooldownMin;
-            for (int ci = 0; ci < cds.Length; ci++) if (curCd == cds[ci]) { cdIdx = ci; break; }
-            ApSeg(new Rect(cw - 196f, y + 54f, 180f, 28f), new string[] { "3分", "8分", "15分", "30分" }, cdIdx,
-                  delegate (int i) { InitProactiveCfg(); cfgProactiveCooldownMin.Value = cds[i]; Config.Save(); });
-            ApLine(16f, y + 92f, cw - 32f);
-
-            GUI.Label(new Rect(16f, y + 102f, 180f, 22f), "聊天情绪反哺游戏", apBody);
-            ApSwitch(new Rect(cw - 62f, y + 100f, 46f, 28f), FeedbackEmotionOn,
-                  delegate (bool v) { InitFeedbackCfg(); cfgFeedbackEmotion.Value = v; Config.Save(); }, "set_fb_emo");
-            ApLine(16f, y + 138f, cw - 32f);
-
-            GUI.Label(new Rect(16f, y + 148f, 180f, 22f), "聊天好感反哺游戏", apBody);
-            ApSwitch(new Rect(cw - 62f, y + 146f, 46f, 28f), FeedbackRelationOn,
-                  delegate (bool v) { InitFeedbackCfg(); cfgFeedbackRelation.Value = v; Config.Save(); }, "set_fb_rel");
-            ApLine(16f, y + 184f, cw - 32f);
-
-            // 通知与反馈历史记录入口（随时回看关系涨跌/情绪反哺/红包/主动消息）
-            Rect histRow = new Rect(0f, y + 188f, cw, 46f);
-            GUI.Label(new Rect(16f, histRow.y + 12f, 180f, 22f),
-                "通知与反馈记录 (" + fbHistory.Count + ")", apBody);
-            GUI.Label(new Rect(cw - 92f, histRow.y + 12f, 60f, 22f),
-                fbHistoryOpen ? "收起" : "查看", St(12, WxAcc, TextAnchor.MiddleRight, true));
-            IcDraw(new Rect(cw - 28f, histRow.y + 15f, 16f, 16f),
-                fbHistoryOpen ? "chevron-down" : "chevron-right", WxDim);
-            if (GUI.Button(histRow, GUIContent.none, GUIStyle.none))
-                fbHistoryOpen = !fbHistoryOpen;
-
-            if (fbHistoryOpen)
-            {
-                float hy = y + 236f;
-                ApLine(16f, hy, cw - 32f);
-                hy += 6f;
-                GUI.Label(new Rect(16f, hy, cw - 80f, 20f), "最近通知（最新在前）", apHint);
-                if (fbHistory.Count > 0)
-                {
-                    Rect clrR = new Rect(cw - 64f, hy, 48f, 20f);
-                    GUI.Label(clrR, "清空", St(11, C(0.86f, 0.30f, 0.30f), TextAnchor.MiddleRight, true));
-                    if (GUI.Button(clrR, GUIContent.none, GUIStyle.none)) fbHistory.Clear();
-                }
-                hy += 24f;
-                if (fbHistory.Count == 0)
-                {
-                    GUI.Label(new Rect(16f, hy + 4f, cw - 32f, 22f), "暂无通知记录", apHint);
-                }
-                else
-                {
-                    int showN = Mathf.Min(fbHistory.Count, 8);
-                    for (int hi = 0; hi < showN; hi++)
-                    {
-                        FbToastItem h = fbHistory[hi];
-                        ApFill(new Rect(16f, hy + 6f, 3f, 28f), 1.5f, h.accent);
-                        GUI.Label(new Rect(26f, hy + 2f, cw - 78f, 18f),
-                            WxClip(h.title, 22), St(12, WxInk, TextAnchor.MiddleLeft, true));
-                        GUI.Label(new Rect(cw - 52f, hy + 2f, 36f, 18f),
-                            h.timeStr, St(10, WxDim, TextAnchor.MiddleRight, false));
-                        GUI.Label(new Rect(26f, hy + 20f, cw - 42f, 16f),
-                            WxClip(h.sub, 28), St(10, WxSub, TextAnchor.MiddleLeft, false));
-                        hy += 44f;
-                    }
-                }
-            }
-            y += cLink + 18f;
-
-            ApSection(0f, y, "外观"); y += 22f;
-            float c1 = 350f;
             ApCard(new Rect(0f, y, cw, c1));
-            GUI.Label(new Rect(16f, y + 12f, 110f, 22f), "主题", apBody);
-            ApSeg(new Rect(cw - 142f, y + 10f, 126f, 28f), new string[] { "夜间", "日间" },
-                  darkMode ? 0 : 1, delegate (int i)
-                  {
-                      darkMode = (i == 0);
-                      ApplyTheme();
-                      try { if (darkCfg != null) { darkCfg.Value = darkMode; Config.Save(); } } catch { }
-                  });
+            GUI.Label(new Rect(16f, y + 12f, 110f, 22f), "夜间模式", apBody);
+            ApSwitch(new Rect(cw - 62f, y + 10f, 46f, 28f), darkMode,
+                delegate (bool v)
+                {
+                    darkMode = v;
+                    ApplyTheme();
+                    try { if (darkCfg != null) { darkCfg.Value = darkMode; Config.Save(); } } catch { }
+                }, "set_dark");
 
-            // 视觉风格：6 套内置皮肤（含原版经典 + 夜之城 2077），整齐 2×3 网格即时切换
             ApLine(16f, y + 46f, cw - 32f);
             GUI.Label(new Rect(16f, y + 54f, cw - 32f, 20f), "视觉风格", apBody);
             float skGap = 6f;
@@ -749,8 +889,7 @@ namespace ParaAIChat
                                       : new Color(0.935f, 0.940f, 0.948f, 1f);
             for (int si = 0; si < UiSkinNames.Length; si++)
             {
-                int row = si / 3;
-                int col = si % 3;
+                int row = si / 3, col = si % 3;
                 Rect sr = new Rect(16f + col * (skW3 + skGap), y + 78f + row * 34f, skW3, 28f);
                 bool on = (uiSkin == si);
                 if (!on) ApFill(new Rect(sr.x - 1f, sr.y - 1f, sr.width + 2f, sr.height + 2f), 9f, WxLine);
@@ -760,7 +899,6 @@ namespace ParaAIChat
                     SetUiSkin(si);
             }
 
-            // 状态栏风格：4 套可选（每套均带 2077 赛博朋克专属皮肤）
             ApLine(16f, y + 148f, cw - 32f);
             GUI.Label(new Rect(16f, y + 158f, 64f, 22f), "状态栏", apBody);
             ApSeg(new Rect(cw - 224f, y + 156f, 208f, 28f),
@@ -773,15 +911,13 @@ namespace ParaAIChat
 
             float oy = y + 142f;
             ApLine(16f, oy + 52f, cw - 32f);
-            GUI.Label(new Rect(16f, oy + 62f, 110f, 22f), "大小 / 字号", apBody);
+            GUI.Label(new Rect(16f, oy + 62f, 110f, 22f), "界面大小", apBody);
             int cur = sc < 0.95f ? 0 : (sc < 1.1f ? 1 : 2);
             ApSeg(new Rect(cw - 190f, oy + 60f, 174f, 28f), new string[] { "小", "中", "大" }, cur,
-                  delegate (int i) { SetScale(i == 0 ? 0.85f : (i == 1 ? 1f : 1.2f)); });
+                  delegate (int i) { SetScale(i == 0 ? 0.85f : (i == 1 ? 1f : 2f * 0.6f)); });
 
-            // 手机快捷键：点一下，下一颗键就生效（Esc 取消）。
-            // 面板开着时游戏键盘是禁用的，所以这里靠 Win32 扫键，不依赖 Unity 输入。
             ApLine(16f, oy + 96f, cw - 32f);
-            GUI.Label(new Rect(16f, oy + 106f, 160f, 22f), "手机快捷键", apBody);
+            GUI.Label(new Rect(16f, oy + 106f, 140f, 22f), "快捷键", apBody);
             Rect hb = new Rect(cw - 128f, oy + 103f, 112f, 28f);
             bool hkBad = hkCapture && !string.IsNullOrEmpty(hkCaptureMsg);
             Color hbBg = hkCapture
@@ -789,12 +925,9 @@ namespace ParaAIChat
                 : (darkMode ? C(0.235f, 0.251f, 0.290f) : C(0.929f, 0.933f, 0.941f));
             ApFill(hb, 14f, hbBg);
             if (hkBad)
-                ApFill(new Rect(hb.x, hb.y, hb.width, hb.height), 14f, new Color(0.878f, 0.361f, 0.361f, 0.18f));
-            string hbTx = hkCapture
-                ? (hkBad ? "换一颗键" : "按任意键")
-                : HotkeyLabel();
-            GUI.Label(hb, hbTx, St(13, hkCapture ? (hkBad ? C(0.878f, 0.451f, 0.435f) : WxAcc) : WxInk,
-                                   TextAnchor.MiddleCenter, false));
+                ApFill(hb, 14f, new Color(0.878f, 0.361f, 0.361f, 0.18f));
+            string hbTx = hkCapture ? (hkBad ? "换一颗键" : "按任意键") : HotkeyLabel();
+            GUI.Label(hb, hbTx, St(13, hkCapture ? (hkBad ? C(0.878f, 0.451f, 0.435f) : WxAcc) : WxInk, TextAnchor.MiddleCenter, false));
             if (GUI.Button(hb, GUIContent.none, GUIStyle.none))
             {
                 hkCapture = !hkCapture;
@@ -802,10 +935,8 @@ namespace ParaAIChat
                 if (hkCapture) HkArm();
             }
             if (hkCapture)
-                GUI.Label(new Rect(16f, oy + 136f, cw - 32f, 16f),
-                          "小键盘数字可直接用；字母数字请按住 Ctrl 或 Alt", apHint);
+                GUI.Label(new Rect(16f, oy + 136f, cw - 32f, 16f), "小键盘可直接用；字母数字需搭配 Ctrl 或 Alt", apHint);
 
-            // 界面字体：点击进入独立字体选择页（自动扫描本机通过字形验证的静态中文字体 + 实时预览）
             ApLine(16f, oy + 160f, cw - 32f);
             Rect fRow = new Rect(0f, oy + 162f, cw, 38f);
             GUI.Label(new Rect(16f, oy + 170f, 84f, 22f), "界面字体", apBody);
@@ -818,74 +949,181 @@ namespace ParaAIChat
                 fontPickerScroll = Vector2.zero;
                 fontPickerOpen = true;
             }
+            y += c1 + 16f;
 
-            y += c1 + 18f;
-
-            ApSection(0f, y, "自定义背景"); y += 22f;
-            BgInit(); BgTick();
-            float c2 = 316f;
+            ApSection(0f, y, "自定义壁纸"); y += 22f;
             ApCard(new Rect(0f, y, cw, c2));
-            GUI.Label(new Rect(16f, y + 10f, 140f, 22f), "启用", apBody);
-            ApSwitch(new Rect(cw - 62f, y + 8f, 46f, 28f), bgEnabled,
+            GUI.Label(new Rect(16f, y + 12f, 140f, 22f), "启用壁纸", apBody);
+            ApSwitch(new Rect(cw - 62f, y + 10f, 46f, 28f), bgEnabled,
                   delegate (bool v) { bgEnabled = v; BgSave(); BgInvalidate(); }, "set_bg");
 
-            DrawBgPickRow(new Rect(12f, y + 44f, cw - 24f, 36f), false);
-            DrawBgPickRow(new Rect(12f, y + 84f, cw - 24f, 36f), true);
-
-            ApLine(16f, y + 128f, cw - 32f);
-            float sy = y + 136f;
-            ApSlider(new Rect(16f, sy, cw - 32f, 30f), "手机模糊", bgPhoneBlur,
-                     delegate (float v) { if (Mathf.Abs(v - bgPhoneBlur) > 0.001f) { bgPhoneBlur = v; BgSave(); } });
-            sy += 40f;
-            ApSlider(new Rect(16f, sy, cw - 32f, 30f), "音乐模糊", bgMusicBlur,
-                     delegate (float v) { if (Mathf.Abs(v - bgMusicBlur) > 0.001f) { bgMusicBlur = v; BgSave(); } });
-            sy += 40f;
-            ApSlider(new Rect(16f, sy, cw - 32f, 30f), "背景浓度", bgOpacity,
-                     delegate (float v) { if (Mathf.Abs(v - bgOpacity) > 0.001f) { bgOpacity = v; BgSave(); } });
-
-
-
-            GUI.Label(new Rect(16f, y + 252f, cw - 32f, 16f), BgStatusLine(), apSub);
-            // apHint 用的是 WxDim，夜间在深色卡片上太淡几乎看不见；apGroup 同为 11px 但更亮
-            GUI.Label(new Rect(16f, y + 266f, cw - 32f, 14f), ImportHint(), apGroup);
-            Rect pv = new Rect(16f, y + 286f, cw - 32f, 22f);
-            ApFill(pv, 8f, WxGap);
-            // 从选图面板直接回来时主屏还没画过壁纸，bgWallPhone 是空的；
-            // 退一步按当前选中的文件名读一张（走相册那套缓存），预览条才跟得上。
-            Texture2D pvTex = bgWallPhone;
-            if (pvTex == null)
+            if (bgEnabled)
             {
-                string pn = BgPick(false);
-                if (!string.IsNullOrEmpty(pn))
+                DrawBgPickRow(new Rect(12f, y + 46f, cw - 24f, 36f), false);
+                DrawBgPickRow(new Rect(12f, y + 86f, cw - 24f, 36f), true);
+
+                ApLine(16f, y + 130f, cw - 32f);
+                float sy = y + 138f;
+                ApSlider(new Rect(16f, sy, cw - 32f, 30f), "手机模糊", bgPhoneBlur,
+                         delegate (float v) { if (Mathf.Abs(v - bgPhoneBlur) > 0.001f) { bgPhoneBlur = v; BgSave(); } });
+                sy += 40f;
+                ApSlider(new Rect(16f, sy, cw - 32f, 30f), "音乐模糊", bgMusicBlur,
+                         delegate (float v) { if (Mathf.Abs(v - bgMusicBlur) > 0.001f) { bgMusicBlur = v; BgSave(); } });
+                sy += 40f;
+                ApSlider(new Rect(16f, sy, cw - 32f, 30f), "背景浓度", bgOpacity,
+                         delegate (float v) { if (Mathf.Abs(v - bgOpacity) > 0.001f) { bgOpacity = v; BgSave(); } });
+
+                GUI.Label(new Rect(16f, y + 254f, cw - 32f, 16f), BgStatusLine(), apSub);
+                Rect pv = new Rect(16f, y + 276f, cw - 32f, 26f);
+                ApFill(pv, 8f, WxGap);
+                Texture2D pvTex = bgWallPhone;
+                if (pvTex == null)
                 {
-                    string full = Path.Combine(DataRoot, pn);
-                    try { if (File.Exists(full)) pvTex = AlbumTex(full); } catch { }
+                    string pn = BgPick(false);
+                    if (!string.IsNullOrEmpty(pn))
+                    {
+                        string full = Path.Combine(DataRoot, pn);
+                        try { if (File.Exists(full)) pvTex = AlbumTex(full); } catch { }
+                    }
                 }
+                if (pvTex != null)
+                    GUI.DrawTexture(new Rect(pv.x + 3f, pv.y + 3f, pv.width - 6f, pv.height - 6f),
+                                    pvTex, ScaleMode.ScaleAndCrop, true);
             }
-            if (pvTex != null)
-                GUI.DrawTexture(new Rect(pv.x + 3f, pv.y + 3f, pv.width - 6f, pv.height - 6f),
-                                pvTex, ScaleMode.ScaleAndCrop, true);
-            y += c2 + 10f;
+            y += c2 + 12f;
 
-            // 都放在卡片外的页面底色上，才不会跟卡片同色糊成一片纯文字
             float hw = (cw - 8f) * 0.5f;
-            ApButton(new Rect(0f, y, hw, 32f), "游戏内浏览",
-                     delegate
-                     {
-                         bgPickMusic = false;
-                         OpenBgBrowse();
-                     }, false);
-            ApButton(new Rect(hw + 8f, y, hw, 32f), "打开数据文件夹",
-                     delegate { OpenDataFolder(); }, false);
-            y += 40f;
+            ApButton(new Rect(0f, y, hw, 34f), "游戏内选图", delegate { bgPickMusic = false; OpenBgBrowse(); }, false);
+            ApButton(new Rect(hw + 8f, y, hw, 34f), "恢复默认背景", delegate { BgResetAll(); }, false);
+            y += 42f;
+            ApButton(new Rect(0f, y, cw, 34f), "角色头像管理", delegate { OpenAvatarEntry(); }, false);
 
-            ApButton(new Rect(0f, y, cw, 32f), "角色头像 · 拍照 / 从电脑导入",
-                     delegate { OpenAvatarEntry(); }, false);
-            y += 40f;
+            GUI.EndScrollView();
+        }
 
-            ApButton(new Rect(0f, y, cw, 32f), "恢复默认背景",
-                     delegate { BgResetAll(); }, false);
+        // ---------- 子页 2：聊天行为 ----------
+        private void DrawSettingsChatSub(float top, float px, float pw)
+        {
+            ApBack(top + 6f, "聊天行为", "", delegate { setSub = 0; setScroll = Vector2.zero; });
+            float y = top + 54f;
 
+            float c1 = 142f;
+            ApCard(new Rect(px, y, pw, c1));
+            GUI.Label(new Rect(px + 16f, y + 12f, 180f, 22f), "发送后自动回复", apBody);
+            ApSwitch(new Rect(px + pw - 62f, y + 10f, 46f, 28f), AutoReplyOnSend,
+                  delegate (bool v) { if (autoReplyCfg != null) { autoReplyCfg.Value = v; Config.Save(); } }, "set_autoreply");
+
+            ApLine(px + 16f, y + 47f, pw - 32f);
+            GUI.Label(new Rect(px + 16f, y + 58f, 180f, 22f), "聊天显示头像", apBody);
+            ApSwitch(new Rect(px + pw - 62f, y + 56f, 46f, 28f), ChatBubbleAvatarOn,
+                  delegate (bool v) { if (cfgChatBubbleAvatar != null) { cfgChatBubbleAvatar.Value = v; Config.Save(); } }, "set_chat_av");
+
+            ApLine(px + 16f, y + 94f, pw - 32f);
+            GUI.Label(new Rect(px + 16f, y + 105f, 180f, 22f), "群聊抢话过滤", apBody);
+            bool strict = (gcStrictCfg == null) || gcStrictCfg.Value;
+            ApSwitch(new Rect(px + pw - 62f, y + 103f, 46f, 28f), strict,
+                  delegate (bool v) { if (gcStrictCfg != null) { gcStrictCfg.Value = v; Config.Save(); } }, "set_strict");
+            y += c1 + 16f;
+
+            ApSection(px, y, "回复风格"); y += 22f;
+            ApCard(new Rect(px, y, pw, 52f));
+            GUI.Label(new Rect(px + 16f, y + 15f, 90f, 22f), "默认长度", apBody);
+            int st = (replyStyleCfg == null) ? 1 : Mathf.Clamp(replyStyleCfg.Value, 0, 2);
+            ApSeg(new Rect(px + pw - 190f, y + 12f, 174f, 28f), new string[] { "话多", "正常", "冷淡" }, st,
+                  delegate (int i) { if (replyStyleCfg != null) { replyStyleCfg.Value = i; Config.Save(); } });
+        }
+
+        // ---------- 子页 3：游戏联动 ----------
+        private void DrawSettingsLinkSub(float top, float px, float pw)
+        {
+            ApBack(top + 6f, "游戏联动", "", delegate { setSub = 0; setScroll = Vector2.zero; });
+            float y = top + 54f;
+
+            ApSection(px, y, "市民主动互动"); y += 22f;
+            float c1 = 96f;
+            ApCard(new Rect(px, y, pw, c1));
+            GUI.Label(new Rect(px + 16f, y + 12f, 180f, 22f), "市民主动发微信", apBody);
+            ApSwitch(new Rect(px + pw - 62f, y + 10f, 46f, 28f), ProactiveOn,
+                  delegate (bool v) { InitProactiveCfg(); cfgProactiveOn.Value = v; Config.Save(); }, "set_pro_on");
+
+            ApLine(px + 16f, y + 47f, pw - 32f);
+            GUI.Label(new Rect(px + 16f, y + 58f, 96f, 22f), "冷却间隔", apBody);
+            int[] cds = new int[] { 3, 8, 15, 30 };
+            int cdIdx = 1;
+            int curCd = ProactiveCooldownMin;
+            for (int ci = 0; ci < cds.Length; ci++) if (curCd == cds[ci]) { cdIdx = ci; break; }
+            ApSeg(new Rect(px + pw - 196f, y + 55f, 180f, 28f), new string[] { "3分", "8分", "15分", "30分" }, cdIdx,
+                  delegate (int i) { InitProactiveCfg(); cfgProactiveCooldownMin.Value = cds[i]; Config.Save(); });
+            y += c1 + 16f;
+
+            ApSection(px, y, "聊天反哺游戏状态"); y += 22f;
+            float c2 = 96f;
+            ApCard(new Rect(px, y, pw, c2));
+            GUI.Label(new Rect(px + 16f, y + 12f, 180f, 22f), "情绪反哺", apBody);
+            ApSwitch(new Rect(px + pw - 62f, y + 10f, 46f, 28f), FeedbackEmotionOn,
+                  delegate (bool v) { InitFeedbackCfg(); cfgFeedbackEmotion.Value = v; Config.Save(); }, "set_fb_emo");
+
+            ApLine(px + 16f, y + 47f, pw - 32f);
+            GUI.Label(new Rect(px + 16f, y + 58f, 180f, 22f), "好感反哺", apBody);
+            ApSwitch(new Rect(px + pw - 62f, y + 56f, 46f, 28f), FeedbackRelationOn,
+                  delegate (bool v) { InitFeedbackCfg(); cfgFeedbackRelation.Value = v; Config.Save(); }, "set_fb_rel");
+            y += c2 + 16f;
+
+            ApSection(px, y, "第三方 Mod 联动"); y += 22f;
+            float c3 = 66f;
+            ApCard(new Rect(px, y, pw, c3));
+            GUI.Label(new Rect(px + 16f, y + 12f, pw - 96f, 20f), "亲密状态显示（NSFW）", apBody);
+            GUI.Label(new Rect(px + 16f, y + 36f, pw - 96f, 18f), "配合 ParaLove，亲密时显示「做爱中」",
+                St(10, WxDim, TextAnchor.MiddleLeft, false));
+            ApSwitch(new Rect(px + pw - 62f, y + 19f, 46f, 28f), NsfwStatusOn,
+                  delegate (bool v) { InitFeedbackCfg(); cfgNsfwStatus.Value = v; Config.Save(); }, "set_nsfw_st");
+        }
+
+        // ---------- 子页 4：通知记录 ----------
+        private void DrawSettingsNotiSub(float top, float px, float pw)
+        {
+            ApBack(top + 6f, "通知记录", "", delegate { setSub = 0; setScroll = Vector2.zero; });
+            if (fbHistory.Count > 0)
+            {
+                Rect clrR = new Rect(px + pw - 32f, top + 12f, 28f, 28f);
+                ApFill(clrR, 14f, darkMode ? new Color(1f, 1f, 1f, 0.08f) : new Color(0f, 0f, 0f, 0.05f));
+                IcDraw(new Rect(clrR.x + 7f, clrR.y + 7f, 14f, 14f), "trash", C(0.86f, 0.32f, 0.32f));
+                if (GUI.Button(clrR, GUIContent.none, GUIStyle.none)) fbHistory.Clear();
+            }
+
+            float viewTop = top + 54f;
+            float viewH = H - (viewTop - PanelRect.y) - 12f;
+            if (viewH < 120f) viewH = 120f;
+            Rect view = new Rect(px, viewTop, pw, viewH);
+            float cw = pw - 4f;
+
+            if (fbHistory.Count == 0)
+            {
+                ApEmpty(new Rect(px, viewTop + 30f, pw, 160f), "search", "暂无通知", "约见、主动消息与反哺都会记在这里");
+                return;
+            }
+
+            int showN = Mathf.Min(fbHistory.Count, 24);
+            float contentH = showN * 58f + 10f;
+            setScroll = DragScroll("set_noti", view, setScroll, contentH);
+            setScroll = GUI.BeginScrollView(view, setScroll, new Rect(0f, 0f, cw, Mathf.Max(viewH, contentH)),
+                false, false, GUIStyle.none, GUIStyle.none);
+
+            float cy = 2f;
+            for (int hi = 0; hi < showN; hi++)
+            {
+                FbToastItem h = fbHistory[hi];
+                Rect cr = new Rect(0f, cy, cw, 50f);
+                ApCard(cr);
+                ApFill(new Rect(cr.x + 12f, cr.y + 10f, 3f, 30f), 1.5f, h.accent);
+                GUI.Label(new Rect(cr.x + 22f, cr.y + 7f, cr.width - 74f, 18f),
+                    WxClip(h.title, 20), St(12, WxInk, TextAnchor.MiddleLeft, true));
+                GUI.Label(new Rect(cr.xMax - 50f, cr.y + 7f, 38f, 18f),
+                    h.timeStr, St(10, WxDim, TextAnchor.MiddleRight, false));
+                GUI.Label(new Rect(cr.x + 22f, cr.y + 26f, cr.width - 34f, 16f),
+                    WxClip(h.sub, 26), St(10, WxSub, TextAnchor.MiddleLeft, false));
+                cy += 58f;
+            }
             GUI.EndScrollView();
         }
 
@@ -983,53 +1221,7 @@ namespace ParaAIChat
 
         private void UiNotes(float top)
         {
-            ApBg();
-            BuildAppUi();
-            if (!notesLoaded)
-            {
-                try { notesText = File.Exists(NotesPath()) ? File.ReadAllText(NotesPath(), Encoding.UTF8) : ""; }
-                catch { notesText = ""; }
-                notesLoaded = true;
-            }
-            float px = PanelRect.x + PAD;
-            float pw = PW - PAD * 2f;
-            float y = top + 6f;
-
-            ApBack(y, "备忘录", "只存在本机 notes.txt", delegate { page = 0; });
-            y += 56f;
-
-            string txt = notesText == null ? "" : notesText;
-            GUI.Label(new Rect(px, y, 160f, 18f), txt.Length + " 字", apSub);
-            GUI.Label(new Rect(px + pw - 160f, y, 160f, 18f),
-                      string.IsNullOrEmpty(notesSavedAt) ? "尚未保存" : "已保存 " + notesSavedAt, apRight);
-            y += 26f;
-
-            float boxH = H - (y - PanelRect.y) - 96f;
-            if (boxH < 120f) boxH = 120f;
-            Rect box = new Rect(px, y, pw, boxH);
-            ApCard(box);
-            if (txt.Length == 0)
-                ApEmpty(box, "notebook-pen", "还没有内容", "写点什么吧，点下面「保存」才会写进文件");
-
-            Rect view = new Rect(box.x + 12f, box.y + 10f, box.width - 24f, box.height - 20f);
-            float contentH = Mathf.Max(box.height - 20f,
-                apArea.CalcHeight(new GUIContent(txt), view.width - 12f) + 24f);
-            notesScroll = DragScroll("notes2", view, notesScroll, contentH);
-            notesScroll = GUI.BeginScrollView(view, notesScroll,
-                new Rect(0, 0, view.width - 10f, contentH), false, false, GUIStyle.none, GUIStyle.none);
-            notesText = GUI.TextArea(new Rect(0, 0, view.width - 10f, contentH), txt, 20000, apArea);
-            GUI.EndScrollView();
-
-            ApButton(new Rect(px, PanelRect.y + H - 76f, pw, 40f), "保存", delegate
-            {
-                try
-                {
-                    if (!Directory.Exists(DataRoot)) Directory.CreateDirectory(DataRoot);
-                    File.WriteAllText(NotesPath(), notesText == null ? "" : notesText, new UTF8Encoding(false));
-                    notesSavedAt = DateTime.Now.ToString("HH:mm:ss");
-                }
-                catch (Exception e) { lastError = e.Message; }
-            }, true);
+            DrawDailyTaskPage(top);
         }
 
         // ==================== 相册 ====================
@@ -1157,7 +1349,7 @@ namespace ParaAIChat
             float viewH = PanelRect.y + H - y - 62f;
             float cw = pw;
             float pickExtra = mePickOpen ? (42f + members.Count * 40f + 10f) : 0f;
-            float contentH = 92f + 12f + 58f + 12f + 78f + pickExtra + 14f + 68f + 14f + 170f + 16f;
+            float contentH = 92f + 12f + 58f + 12f + 78f + pickExtra + 62f + 14f + 68f + 14f + 170f + 16f;
 
             meScroll = GUI.BeginScrollView(new Rect(px, y, pw, viewH), meScroll,
                 new Rect(0f, 0f, cw, Mathf.Max(contentH, viewH)),
@@ -1178,7 +1370,7 @@ namespace ParaAIChat
                 GUI.color = WxAcc;
                 GUI.DrawTexture(av, apAvatarSq);
                 GUI.color = Color.white;
-                string nm0 = string.IsNullOrEmpty(meName) ? "?" : meName.Substring(0, 1);
+                string nm0 = string.IsNullOrEmpty(MeName) ? "?" : MeName.Substring(0, 1);
                 GUI.Label(av, nm0, apAvatarTx);
             }
             Rect badge = new Rect(av.xMax - 20f, av.yMax - 20f, 20f, 20f);
@@ -1188,8 +1380,10 @@ namespace ParaAIChat
                            GUIContent.none, GUIStyle.none))
                 OpenMeAvatar(8);
 
-            GUI.Label(new Rect(92f, cy + 20f, cw - 108f, 26f),
-                      string.IsNullOrEmpty(meName) ? "还没填昵称" : meName, apTitle);
+            string cardTitle = HasBoundSelf
+                ? (!string.IsNullOrEmpty(meBoundNick) ? meBoundNick : meBoundName)
+                : (string.IsNullOrEmpty(meName) ? "还没填昵称" : meName);
+            GUI.Label(new Rect(92f, cy + 20f, cw - 108f, 26f), cardTitle, apTitle);
             GUI.Label(new Rect(92f, cy + 48f, cw - 108f, 18f),
                       HasBoundSelf ? ("已映射市民 · " + meBoundName) : "未绑定市民", apSub);
             cy += cardH + 12f;
@@ -1229,9 +1423,12 @@ namespace ParaAIChat
                 {
                     meBoundKey = "";
                     meBoundName = "";
+                    meBoundNick = "";
+                    meFollowSelected = false;
                     mePickOpen = false;
                     SaveMe();
                     Refresh();
+                    OnBoundSelfChanged();
                 }
                 cy += 40f;
 
@@ -1251,34 +1448,73 @@ namespace ParaAIChat
                     {
                         meBoundKey = mk;
                         meBoundName = mn;
-                        if (string.IsNullOrEmpty(meName)) meName = mn;
+                        meBoundNick = CharCasNickOf(mc); // 仅同步捏人昵称，无则留空，绝不自动填全名
                         mePickOpen = false;
                         SaveMe();
                         Refresh();
+                        OnBoundSelfChanged();
                     }
                     cy += 40f;
                 }
                 cy += 6f;
             }
 
+            // 跟随游戏当前选中市民开关（点击游戏底部栏切谁，手机立刻切为 ta 的视角 + 群聊气泡动态换边）
+            Rect folCard = new Rect(0f, cy, cw, 54f);
+            ApCard(folCard);
+            GUI.Label(new Rect(14f, cy + 8f, cw - 76f, 18f), "跟随当前选中市民", St(12, WxInk, TextAnchor.MiddleLeft, true));
+            GUI.Label(new Rect(14f, cy + 28f, cw - 76f, 16f),
+                meFollowSelected ? "点击游戏底部市民即自动切换视角与群聊左右气泡" : "关闭时固定保持上方手动绑定的市民",
+                St(10, WxSub, TextAnchor.MiddleLeft, false));
+            ApSwitch(new Rect(cw - 60f, cy + 14f, 46f, 25f), meFollowSelected, delegate(bool v)
+            {
+                meFollowSelected = v;
+                if (v)
+                {
+                    AssetCharacter curSel = GetGameSelectedChar();
+                    if (curSel != null)
+                    {
+                        meBoundKey = FileKeyOf(curSel);
+                        meBoundName = NameOf(curSel);
+                        meBoundNick = CharCasNickOf(curSel);
+                    }
+                    meFollowNextAt = 0f;
+                }
+                SaveMe();
+                Refresh();
+                OnBoundSelfChanged();
+            }, "me_follow_sel");
+            cy += 62f;
+
             cy += 8f;
-            ApSection(0f, cy, "昵称"); cy += 22f;
+            ApSection(0f, cy, HasBoundSelf ? "昵称 · 同步捏人" : "昵称"); cy += 22f;
             float nameH = 44f;
             ApCard(new Rect(0f, cy, cw, nameH));
             IcDraw(new Rect(14f, cy + 12f, 20f, 20f), "pencil", WxSub);
-            meName = GUI.TextField(new Rect(48f, cy + 6f, cw - 62f, 32f),
-                                   meName == null ? "" : meName, 20, apInput);
+            Rect nameTxR = new Rect(48f, cy + 6f, cw - 62f, 32f);
+            if (HasBoundSelf)
+            {
+                ApGhostTx(new Rect(nameTxR.x, nameTxR.y + 5f, nameTxR.width, 22f), "捏人未设昵称（可留空）", meBoundNick);
+                meBoundNick = GUI.TextField(nameTxR, meBoundNick == null ? "" : meBoundNick, 20, apInput);
+            }
+            else
+            {
+                ApGhostTx(new Rect(nameTxR.x, nameTxR.y + 5f, nameTxR.width, 22f), "输入你的昵称…", meName);
+                meName = GUI.TextField(nameTxR, meName == null ? "" : meName, 20, apInput);
+            }
             cy += nameH + 14f;
 
-            ApSection(0f, cy, "人设（市民会照这个跟你说话）"); cy += 22f;
+            ApSection(0f, cy, HasBoundSelf ? (meBoundName + " 的人设") : "人设"); cy += 22f;
             float boxH = 148f;
             Rect box = new Rect(0f, cy, cw, boxH);
             ApCard(box);
             if (sArea == null) BuildDataStyles();
             sArea.normal.textColor = WxInk;
             sArea.fontSize = 13;
-            meBio = GUI.TextArea(new Rect(box.x + 12f, box.y + 10f, box.width - 24f, box.height - 20f),
-                                 meBio == null ? "" : meBio, 600, sArea);
+            string curBioEdit = GetEditableMeBio();
+            string newBioEdit = GUI.TextArea(new Rect(box.x + 12f, box.y + 10f, box.width - 24f, box.height - 20f),
+                                 curBioEdit, 600, sArea);
+            if (newBioEdit != curBioEdit) SetEditableMeBio(newBioEdit);
             cy += boxH + 12f;
 
             GUI.EndScrollView();

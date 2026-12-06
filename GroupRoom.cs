@@ -34,6 +34,7 @@ namespace ParaAIChat
             public string prompt = "";      // 群设定：玩家自己写的提示词，注入到群聊系统提示里
             public int mode = 0;            // 发言策略：0 自然 / 1 轮流 / 2 手动
             public int cardMode = 0;        // 人设注入：0 全员完整 / 1 只给要接话的人完整（省 token、防串味）
+            public string saveGuid = "";    // 所属存档 GUID（隔离跨档群聊，防止 A 档的群混进 B 档）
         }
 
         private List<GroupDef> rooms = null;                 // null = 还没读过盘
@@ -114,7 +115,11 @@ namespace ParaAIChat
                             string s = (string)ms[k];
                             if (!string.IsNullOrEmpty(s) && !g.members.Contains(s)) g.members.Add(s);
                         }
-                    if (g.id.Length > 0) rooms.Add(g);
+                    if (g.id.Length > 0)
+                    {
+                        g.saveGuid = (a[i]["saveGuid"] == null) ? "" : (string)a[i]["saveGuid"];
+                        rooms.Add(g);
+                    }
                 }
             }
             catch (Exception e)
@@ -141,6 +146,7 @@ namespace ParaAIChat
                     g["prompt"] = rooms[i].prompt;
                     g["mode"] = rooms[i].mode;
                     g["cardMode"] = rooms[i].cardMode;
+                    if (!string.IsNullOrEmpty(rooms[i].saveGuid)) g["saveGuid"] = rooms[i].saveGuid;
                     JArray ms = new JArray();
                     for (int k = 0; k < rooms[i].members.Count; k++) ms.Add(rooms[i].members[k]);
                     g["members"] = ms;
@@ -172,6 +178,12 @@ namespace ParaAIChat
             if (ms != null) for (int i = 0; i < ms.Count; i++) if (!g.members.Contains(ms[i])) g.members.Add(ms[i]);
             g.created = RoomNow();
             g.topic = "";
+            try
+            {
+                if (SavedGameManager.Instance != null && SavedGameManager.Instance.CurrentSavedGameGUID != 0UL)
+                    g.saveGuid = "save_" + SavedGameManager.Instance.CurrentSavedGameGUID.ToString();
+            }
+            catch { }
             rooms.Add(g);
             GroupsSave();
             Logger.LogInfo("[AICHAT] group created: " + g.id + " " + g.name + " / " + g.members.Count + " members");
@@ -419,6 +431,23 @@ namespace ParaAIChat
             return idx == gcLines.Count - 1 && !gcLines[idx].mine && !roomBusy && !gcBusy;
         }
 
+        // 绑定市民模式（含跟随当前选中市民）下，按发言人名字动态判定该气泡归左还是归右：
+        // 切到范承时，群里以前范承发的消息自动挪到右边（本人视角），其他人发的消息自动挪到左边！
+        private bool GcLineIsMine(GcLine l)
+        {
+            if (l == null) return false;
+            if (HasBoundSelf && !string.IsNullOrEmpty(l.who))
+            {
+                string w = l.who.Trim();
+                if (!string.IsNullOrEmpty(meBoundName) && string.Equals(w, meBoundName.Trim(), StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (!string.IsNullOrEmpty(meBoundNick) && string.Equals(w, meBoundNick.Trim(), StringComparison.OrdinalIgnoreCase))
+                    return true;
+                return false;
+            }
+            return l.mine;
+        }
+
         private void DrawRoomPage(float top)
         {
             RoomStyle();
@@ -465,7 +494,9 @@ namespace ParaAIChat
             RoomMoreDots(new Rect(px + pw - 32f, top + 1f, 26f, 26f), WxInk);
             if (GUI.Button(moreHit, GUIContent.none, GUIStyle.none)) OpenRoomInfo(g.id);
 
-            float inputH = 42f;
+            bool hasRoomTextPre = roomInput != null && roomInput.Trim().Length > 0;
+            float rRightWPre = hasRoomTextPre ? 96f : 74f;
+            float inputH = ApCalcAutoInputH(roomInput, pw - rRightWPre - 26f, 42f, 112f);
             float rDrawerH = RoomDrawerHeight();
             float rDrawerExtra = rDrawerH > 0f ? (rDrawerH + 8f) : 0f;
             float grpExtra = grpSheetOpen ? 212f : 0f;
@@ -478,6 +509,8 @@ namespace ParaAIChat
 
             // 左侧要留出 34px 给头像和名字，气泡不能占满整行宽度
             float maxBubbleW = Mathf.Min(pw * 0.68f, pw - 42f);
+            GUIStyle gTrSt = St(11, WxSub, TextAnchor.UpperLeft, false);
+            gTrSt.wordWrap = true;
             float contentH = 10f;
             for (int i = 0; i < gcLines.Count; i++)
             {
@@ -485,8 +518,11 @@ namespace ParaAIChat
                 bool isGrp = IsGroupRedPacket(l.text);
                 bool isStk = !isGrp && IsSticker(l.text);
                 bool isImg = !isGrp && !isStk && IsChatImage(l.text);
-                float bw = isGrp ? RP_CARD_W : (isStk ? STK_BUBBLE_SIZE : BubbleWidth(l.text, maxBubbleW));
-                float bh = isGrp ? GroupRedPacketHeight(l.text) : (isStk ? STK_BUBBLE_SIZE : BubbleHeight(l.text, bw));
+                bool isVoice = !isGrp && !isStk && !isImg && IsVoiceMsg(l.text);
+                float bw = isVoice ? VoiceBubbleSize(l.text, maxBubbleW).x
+                    : (isGrp ? RP_CARD_W : (isStk ? STK_BUBBLE_SIZE : BubbleWidth(l.text, maxBubbleW)));
+                float bh = isVoice ? VoiceBubbleSize(l.text, maxBubbleW).y
+                    : (isGrp ? GroupRedPacketHeight(l.text) : (isStk ? STK_BUBBLE_SIZE : BubbleHeight(l.text, bw)));
                 if (isImg)
                 {
                     ChatMsg tmpM = new ChatMsg(); tmpM.text = l.text;
@@ -494,7 +530,17 @@ namespace ParaAIChat
                     if (isz.x > 0f) { bw = isz.x; bh = isz.y; }
                 }
                 if (RoomShowTime(i)) contentH += 18f;
-                contentH += (l.mine ? bh : 14f + bh) + 8f;
+                contentH += (GcLineIsMine(l) ? bh : 14f + bh) + 8f;
+                if (isVoice)
+                {
+                    contentH += 20f;
+                    if (voiceGroupExpandedIdx.Contains(i))
+                    {
+                        string vf, vtr; int vsec;
+                        if (ParseVoiceMsg(l.text, out vf, out vsec, out vtr) && !string.IsNullOrEmpty(vtr))
+                            contentH += Mathf.Max(22f, gTrSt.CalcHeight(new GUIContent(vtr), maxBubbleW - 18f) + 12f) + 4f;
+                    }
+                }
                 if (ShowGroupInlineActions(i)) contentH += INLINE_ACT_H;
             }
             if (roomBusy || gcBusy) contentH += 24f;
@@ -519,8 +565,11 @@ namespace ParaAIChat
                 bool isGrp = IsGroupRedPacket(l.text);
                 bool isStk = !isGrp && IsSticker(l.text);
                 bool isImg = !isGrp && !isStk && IsChatImage(l.text);
-                float bw = isGrp ? RP_CARD_W : (isStk ? STK_BUBBLE_SIZE : BubbleWidth(l.text, maxBubbleW));
-                float bh = isGrp ? GroupRedPacketHeight(l.text) : (isStk ? STK_BUBBLE_SIZE : BubbleHeight(l.text, bw));
+                bool isVoice = !isGrp && !isStk && !isImg && IsVoiceMsg(l.text);
+                float bw = isVoice ? VoiceBubbleSize(l.text, maxBubbleW).x
+                    : (isGrp ? RP_CARD_W : (isStk ? STK_BUBBLE_SIZE : BubbleWidth(l.text, maxBubbleW)));
+                float bh = isVoice ? VoiceBubbleSize(l.text, maxBubbleW).y
+                    : (isGrp ? GroupRedPacketHeight(l.text) : (isStk ? STK_BUBBLE_SIZE : BubbleHeight(l.text, bw)));
                 if (isImg)
                 {
                     ChatMsg tmpM = new ChatMsg(); tmpM.text = l.text;
@@ -533,13 +582,21 @@ namespace ParaAIChat
                     GUI.Label(new Rect(0f, y, pw - 8f, 14f), RoomTimeLabel(l.at), rmTime);
                     y += 18f;
                 }
-                if (l.mine)
+                if (GcLineIsMine(l))
                 {
-                    float x = pw - 8f - bw;
+                    bool gShowAv = ChatBubbleAvatarOn;
+                    float rAvOff = gShowAv ? 34f : 0f;
+                    float x = pw - 8f - rAvOff - bw;
+                    if (gShowAv)
+                    {
+                        Rect myAvR = new Rect(pw - 8f - 26f, y + 1f, 26f, 26f);
+                        DrawWxAvatar(myAvR, GetBoundSelfChar(), MeName);
+                    }
                     Rect br = new Rect(x, y, bw, bh);
                     if (isGrp) DrawGroupRedPacketBubble(br, l);
                     else if (isStk) { ChatMsg tm = new ChatMsg(); tm.text = l.text; DrawStickerBubble(br, tm); }
                     else if (isImg) { ChatMsg tm = new ChatMsg(); tm.text = l.text; DrawChatImageBubble(br, tm); }
+                    else if (isVoice) { ChatMsg tm = new ChatMsg(); tm.mine = true; tm.text = l.text; DrawVoiceBubble(br, tm); }
                     else
                     {
                         GUI.DrawTexture(br, BubbleTex((int)br.width, (int)br.height, true));
@@ -548,14 +605,42 @@ namespace ParaAIChat
                     }
                     if (GUI.Button(br, GUIContent.none, GUIStyle.none))
                     {
-                        if (!isGrp || !TryClickGroupRedPacket(i))
+                        if (isVoice)
+                        {
+                            string vf, vtr; int vsec;
+                            if (ParseVoiceMsg(l.text, out vf, out vsec, out vtr))
+                            {
+                                if (vf == "__ERR__") { if (voiceGroupExpandedIdx.Contains(i)) voiceGroupExpandedIdx.Remove(i); else voiceGroupExpandedIdx.Add(i); }
+                                else if (vf != "__GEN__" && !string.IsNullOrEmpty(vf)) VoicePlayFile(System.IO.Path.Combine(VoiceMsgDir(), vf));
+                            }
+                        }
+                        else if (!isGrp || !TryClickGroupRedPacket(i))
                             gcLineMenu = (gcLineMenu == i) ? -1 : i;
                     }
                     y += bh + 4f;
+                    if (isVoice)
+                    {
+                        string vf, vtr; int vsec;
+                        ParseVoiceMsg(l.text, out vf, out vsec, out vtr);
+                        bool vExp = voiceGroupExpandedIdx.Contains(i);
+                        Rect trPill = new Rect(pw - 8f - rAvOff - 52f, y - 2f, 52f, 16f);
+                        ApFill(trPill, 8f, darkMode ? new Color(1f, 1f, 1f, 0.08f) : new Color(0f, 0f, 0f, 0.05f));
+                        GUI.Label(trPill, vExp ? "收起字" : "转文字", St(9, WxSub, TextAnchor.MiddleCenter, false));
+                        if (GUI.Button(trPill, GUIContent.none, GUIStyle.none)) { if (vExp) voiceGroupExpandedIdx.Remove(i); else voiceGroupExpandedIdx.Add(i); }
+                        y += 20f;
+                        if (vExp && !string.IsNullOrEmpty(vtr))
+                        {
+                            float trH = Mathf.Max(22f, gTrSt.CalcHeight(new GUIContent(vtr), maxBubbleW - 18f) + 12f);
+                            Rect trCard = new Rect(pw - 8f - rAvOff - maxBubbleW, y - 2f, maxBubbleW, trH);
+                            ApFill(trCard, 8f, darkMode ? new Color(1f, 1f, 1f, 0.06f) : new Color(0f, 0f, 0f, 0.04f));
+                            GUI.Label(new Rect(trCard.x + 9f, trCard.y + 6f, trCard.width - 18f, trCard.height - 12f), vtr, gTrSt);
+                            y += trH + 4f;
+                        }
+                    }
                     if (ShowGroupInlineActions(i))
                     {
-                        bool canCopy = !isGrp && !isStk && !isImg && !string.IsNullOrEmpty(l.text);
-                        int act = DrawInlineMsgActions(pw - 8f, y, true, false, canCopy, "g_" + i, l.text);
+                        bool canCopy = !isGrp && !isStk && !isImg && !isVoice && !string.IsNullOrEmpty(l.text);
+                        int act = DrawInlineMsgActions(pw - 8f - rAvOff, y, true, false, canCopy, "g_" + i, l.text);
                         y += INLINE_ACT_H;
                         if (act == 3) { GcDeleteLine(i); break; }
                     }
@@ -576,6 +661,7 @@ namespace ParaAIChat
                     if (isGrp) DrawGroupRedPacketBubble(br, l);
                     else if (isStk) { ChatMsg tm = new ChatMsg(); tm.text = l.text; DrawStickerBubble(br, tm); }
                     else if (isImg) { ChatMsg tm = new ChatMsg(); tm.text = l.text; DrawChatImageBubble(br, tm); }
+                    else if (isVoice) { ChatMsg tm = new ChatMsg(); tm.mine = false; tm.text = l.text; DrawVoiceBubble(br, tm); }
                     else
                     {
                         GUI.DrawTexture(br, BubbleTex((int)br.width, (int)br.height, false));
@@ -584,15 +670,55 @@ namespace ParaAIChat
                     }
                     if (GUI.Button(br, GUIContent.none, GUIStyle.none))
                     {
-                        if (!isGrp || !TryClickGroupRedPacket(i))
+                        if (isVoice)
+                        {
+                            string vf, vtr; int vsec;
+                            if (ParseVoiceMsg(l.text, out vf, out vsec, out vtr))
+                            {
+                                if (vf == "__ERR__") { if (voiceGroupExpandedIdx.Contains(i)) voiceGroupExpandedIdx.Remove(i); else voiceGroupExpandedIdx.Add(i); }
+                                else if (vf != "__GEN__" && !string.IsNullOrEmpty(vf)) VoicePlayFile(System.IO.Path.Combine(VoiceMsgDir(), vf));
+                            }
+                        }
+                        else if (!isGrp || !TryClickGroupRedPacket(i))
                             gcLineMenu = (gcLineMenu == i) ? -1 : i;
                     }
                     y += 14f + bh + 4f;
+                    if (isVoice)
+                    {
+                        string vf, vtr; int vsec;
+                        ParseVoiceMsg(l.text, out vf, out vsec, out vtr);
+                        bool vExp = voiceGroupExpandedIdx.Contains(i);
+                        Rect trPill = new Rect(40f, y - 2f, 52f, 16f);
+                        ApFill(trPill, 8f, darkMode ? new Color(1f, 1f, 1f, 0.08f) : new Color(0f, 0f, 0f, 0.05f));
+                        GUI.Label(trPill, vExp ? "收起字" : "转文字", St(9, WxSub, TextAnchor.MiddleCenter, false));
+                        if (GUI.Button(trPill, GUIContent.none, GUIStyle.none)) { if (vExp) voiceGroupExpandedIdx.Remove(i); else voiceGroupExpandedIdx.Add(i); }
+                        y += 20f;
+                        if (vExp && !string.IsNullOrEmpty(vtr))
+                        {
+                            float trH = Mathf.Max(22f, gTrSt.CalcHeight(new GUIContent(vtr), maxBubbleW - 18f) + 12f);
+                            Rect trCard = new Rect(40f, y - 2f, maxBubbleW, trH);
+                            ApFill(trCard, 8f, darkMode ? new Color(1f, 1f, 1f, 0.06f) : new Color(0f, 0f, 0f, 0.04f));
+                            GUI.Label(new Rect(trCard.x + 9f, trCard.y + 6f, trCard.width - 18f, trCard.height - 12f), vtr, gTrSt);
+                            y += trH + 4f;
+                        }
+                    }
                     if (ShowGroupInlineActions(i))
                     {
                         bool canRoll = (i == gcLines.Count - 1) && !roomBusy && !gcBusy;
-                        bool canCopy = !isGrp && !isStk && !isImg && !string.IsNullOrEmpty(l.text);
+                        bool canCopy = !isGrp && !isStk && !isImg && !isVoice && !string.IsNullOrEmpty(l.text);
                         int act = DrawInlineMsgActions(40f, y, false, canRoll, canCopy, "g_" + i, l.text);
+                        if (canCopy && VoiceReady() && who != null)
+                        {
+                            float vx = 40f + (canRoll ? 86f : 60f);
+                            Rect vr = new Rect(vx, y + 4f, 46f, 18f);
+                            ApFill(vr, 9f, new Color(WxAcc.r, WxAcc.g, WxAcc.b, 0.16f));
+                            GUI.Label(vr, "转语音", St(9, WxAcc, TextAnchor.MiddleCenter, true));
+                            if (GUI.Button(vr, GUIContent.none, GUIStyle.none))
+                            {
+                                VoiceConvertGroupLine(i);
+                                gcLineMenu = -1;
+                            }
+                        }
                         y += INLINE_ACT_H;
                         if (act == 1) { GcRegenerateLast(); break; }
                         if (act == 3) { GcDeleteLine(i); break; }
@@ -639,36 +765,15 @@ namespace ParaAIChat
             bool hasRoomText = roomInput != null && roomInput.Trim().Length > 0;
             float rRightW = hasRoomText ? 96f : 74f;
             Rect inR = new Rect(px, iy, pw - rRightW, inputH);
+            bool canSendPre = hasRoomText && !roomBusy && gcPick.Count > 0;
+            bool roomEnter;
+            ApDrawAutoInput(inR, "roomin", ref roomInput, "发群消息…", 2000, 42f, canSendPre, out roomEnter);
             bool roomFocus = GUI.GetNameOfFocusedControl() == "roomin";
-            ApField(inR, 21f, roomFocus);
-            GUI.SetNextControlName("roomin");
-            bool roomEnter = Event.current.type == EventType.KeyDown
-                && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter)
-                && roomFocus;
-            Rect rtf = new Rect(inR.x + 14f, inR.y + (inputH - 24f) / 2f, inR.width - 24f, 24f);
-            ApGhostTx(rtf, "发群消息…", roomInput);
-            string prevRm = roomInput ?? "";
-            roomInput = GUI.TextField(rtf, prevRm, 2000, sInput);
-            if (roomInput.IndexOf('\n') >= 0 || roomInput.IndexOf('\r') >= 0)
-                roomInput = roomInput.Replace("\r\n", " ").Replace("\n", " ").Replace("\r", " ");
-            if (roomFocus && roomInput.Length != prevRm.Length)
-            {
-                TextEditor te = (TextEditor)GUIUtility.GetStateObject(typeof(TextEditor), GUIUtility.keyboardControl);
-                if (te != null)
-                {
-                    te.scrollOffset.y = 0f;
-                    if (roomInput.Length - prevRm.Length > 4)
-                    {
-                        float tw = sInput.CalcSize(new GUIContent(roomInput)).x;
-                        te.scrollOffset.x = Mathf.Max(0f, tw - rtf.width + 12f);
-                    }
-                }
-            }
             if (roomFocus && Event.current.type == EventType.MouseDown && inR.Contains(Event.current.mousePosition))
             { roomDrawer = 0; grpSheetOpen = false; }
 
             bool canSend = hasRoomText && !roomBusy && gcPick.Count > 0;
-            float rBtnY = iy + (inputH - 32f) * 0.5f;
+            float rBtnY = iy + inputH - 37f;
 
             // 按钮 1：笑脸（表情包抽屉）
             Rect rStkBtn = new Rect(inR.xMax + 6f, rBtnY, 32f, 32f);
@@ -866,6 +971,22 @@ namespace ParaAIChat
             sys.Append("- 如果某人因为关系好、高兴、起哄、请客或被哄开心了想发群红包，可以单独发一条 text 为 [红包:金额:留言]（如 [红包:100:发点零花钱]），不要每轮乱发\n");
             string stkRule = StickerPromptRule();
             if (stkRule.Length > 0) sys.Append(stkRule);
+            if (VoiceReady())
+            {
+                List<string> voiceMembers = new List<string>();
+                for (int vi = 0; vi < gcPick.Count; vi++)
+                {
+                    if (IsBoundSelf(gcPick[vi])) continue;
+                    VoiceCharCfg vcc = VoiceCfgOf(gcPick[vi]);
+                    if (vcc != null && vcc.freq > 0)
+                        voiceMembers.Add(NameOf(gcPick[vi]) + (vcc.freq >= 2 ? "（爱发语音）" : "（偶尔发语音）"));
+                }
+                if (voiceMembers.Count > 0)
+                {
+                    sys.Append("- 微信语音条：").Append(string.Join("、", voiceMembers.ToArray()))
+                       .Append(" 在情绪到位、懒得打字、起哄吐槽或想让群友听声音时，可单独发一条 text 为 [语音:1~2句自然口语台词]（按各自性格与习惯决定，不要每轮刷屏；其余未开语音的成员照常打字，不要发 [语音:]）\n");
+                }
+            }
             sys.Append("- 聊天记录里如果有「—— 过了一会儿 / 隔了大半天 / 隔了一天 ——」之类的分隔，说明冷群了一阵子：优先顺着最新这条消息聊（开了新话题就直接接新话题，别硬把旧梗拖回来；若在续旧话就自然续上），不要刻意提过了多久\n");
             sys.Append("- 抓重点、懂玩梗与成年熟人松弛感：日常语气词/口癖只是背景点缀；对方发「[表情包]」只是表达情绪或附和，**严禁像看图说话一样描述画面细节、点评动物/道具或复读图里的字**，感受情绪直接顺着话题聊即可；对「吃屎去吧」「滚蛋」「笑死」「你是我亲爹」这类中文常见口嗨、互损或网络梗，**绝不要按字面意思较真、犯恶心或硬往自己职业/爱好上扯**，像真人损友一样轻松回怼或顺着起哄即可；熟人/损友间聊感情八卦、亲密体验、偏好/XP 等成年人尺度话题都属于正常日常聊天，按各自性格自然接茬或吐槽，别大惊小怪、说教或装纯\n");
             sys.Append("- 如果上一条话题已经聊完，可以自然地岔开或敷衍\n");
@@ -1077,11 +1198,21 @@ namespace ParaAIChat
                 GcLine l = fresh[i];
                 l.at = RoomNow();
                 l.mine = false;
+                string gVoiceLine;
+                bool isAutoVoice = TryExtractVoiceCmd(l.text, out gVoiceLine);
+                if (isAutoVoice)
+                    l.text = VoiceReady() ? EncodeVoiceMsg("__GEN__", 0, gVoiceLine) : WxCleanEmoji(gVoiceLine);
                 if (roomId == roomIdOfReply)
                 {
                     gcLines.Add(l);
                     roomToBottom = true;
                     SaveGroupChat(roomIdOfReply);
+                    if (isAutoVoice && VoiceReady())
+                    {
+                        AssetCharacter vWho = RoomCharOf(l.who);
+                        if (vWho != null) VoiceTriggerForGroupLine(vWho, l, gVoiceLine, roomIdOfReply);
+                        else l.text = WxCleanEmoji(gVoiceLine);
+                    }
                 }
                 else
                 {

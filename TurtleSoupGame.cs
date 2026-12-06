@@ -1068,8 +1068,9 @@ namespace ParaAIChat
                 "汤面 · " + (tsCur != null ? tsCur.style : ""), St(10, WxAcc, TextAnchor.MiddleLeft, true));
             GUI.Label(new Rect(px + 14f, surfY + 23f, pw - 28f, sfH - 27f), sfTxt, sfSt);
 
-            // 2) 中间问答线索流
-            float footH = (tsStage == 1) ? 98f : 56f;
+            // 2) 中间问答线索流（海龟汤输入框随提问/猜汤底字数自动叠高）
+            float tsInH = (tsStage == 1) ? ApCalcAutoInputH(tsInput, pw - 64f - 34f, 38f, 96f) : 38f;
+            float footH = (tsStage == 1) ? (60f + tsInH) : 56f;
             float feedTop = surfY + sfH + 8f;
             float feedH = PanelRect.y + H - feedTop - footH - 14f;
             if (feedH < 80f) feedH = 80f;
@@ -1195,17 +1196,13 @@ namespace ParaAIChat
                     }
                 }, revArm);
 
-                // 输入框 + 发送
+                // 输入框 + 发送（随内容自动叠高）
                 float iy = fy + 36f;
                 float btnW = 64f;
-                Rect inR = new Rect(px, iy, pw - btnW - 8f, 38f);
-                ApField(inR, 19f, true);
-                ApGhostTx(new Rect(inR.x + 12f, inR.y, inR.width - 24f, inR.height),
-                    tsGuessMode ? "写出你推理的完整真相…" : "提一个「是/否」问题…", tsInput);
-                bool enter = Event.current.type == EventType.KeyDown
-                    && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter);
-                tsInput = GUI.TextField(new Rect(inR.x + 12f, inR.y + 8f, inR.width - 24f, 22f),
-                    tsInput == null ? "" : tsInput, 200, apInput);
+                Rect inR = new Rect(px, iy, pw - btnW - 8f, tsInH);
+                bool enter;
+                ApDrawAutoInput(inR, "tsin1", ref tsInput,
+                    tsGuessMode ? "写出你推理的完整真相…" : "提一个「是/否」问题…", 400, 38f, !tsBusy && !string.IsNullOrEmpty(tsInput), out enter);
                 Action sendAct = delegate
                 {
                     if (tsBusy) return;
@@ -1226,7 +1223,7 @@ namespace ParaAIChat
                             StartCoroutine(TsHostAnswerCo(MeName, txt, tsGameGen));
                     }
                 };
-                ApButton(new Rect(inR.xMax + 8f, iy, btnW, 38f), tsGuessMode ? "提交" : "提问", sendAct, !tsBusy);
+                ApButton(new Rect(inR.xMax + 8f, iy + tsInH - 38f, btnW, 38f), tsGuessMode ? "提交" : "提问", sendAct, !tsBusy);
                 if (enter && !tsBusy && !string.IsNullOrEmpty(tsInput)) sendAct();
             }
             else

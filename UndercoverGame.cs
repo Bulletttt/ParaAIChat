@@ -920,8 +920,13 @@ namespace ParaAIChat
                 GUI.Label(new Rect(sx, stripY + 40f, slotW, 18f), lbl, St(10, lblC, TextAnchor.MiddleCenter, speaking));
             }
 
-            // 2) 中间场上发言记录流
-            float footH = (ucStage == 2) ? 108f : ((ucStage == 4) ? 98f : 62f);
+            // 2) 中间场上发言记录流（描述与赛后复盘输入框随字数自动叠高）
+            float ucInH = 38f;
+            if (ucStage == 1 && !ucBusy && ucTurnIdx >= 0 && ucTurnIdx < ucPlayers.Count && ucPlayers[ucTurnIdx].isMe)
+                ucInH = ApCalcAutoInputH(ucInput, pw - 64f - 34f, 38f, 92f);
+            else if (ucStage == 4)
+                ucInH = ApCalcAutoInputH(ucInput, pw - 60f - 34f, 36f, 90f);
+            float footH = (ucStage == 2) ? 108f : ((ucStage == 4) ? (60f + ucInH) : (24f + ucInH));
             float feedTop = stripY + stripH + 8f;
             float feedH = PanelRect.y + H - feedTop - footH - 16f;
             if (feedH < 90f) feedH = 90f;
@@ -1011,14 +1016,10 @@ namespace ParaAIChat
                 if (myTurn)
                 {
                     float btnW = 64f;
-                    Rect inR = new Rect(px, fy + 6f, pw - btnW - 8f, 38f);
-                    ApField(inR, 19f, true);
-                    ApGhostTx(new Rect(inR.x + 12f, inR.y, inR.width - 24f, inR.height), "用一句话描述你的词…", ucInput);
-                    bool enter = Event.current.type == EventType.KeyDown
-                        && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter);
-                    ucInput = GUI.TextField(new Rect(inR.x + 12f, inR.y + 8f, inR.width - 24f, 22f),
-                        ucInput == null ? "" : ucInput, 80, apInput);
-                    ApButton(new Rect(inR.xMax + 8f, fy + 6f, btnW, 38f), "发言", delegate { UcSubmitMyDescription(); }, true);
+                    Rect inR = new Rect(px, fy + 6f, pw - btnW - 8f, ucInH);
+                    bool enter;
+                    ApDrawAutoInput(inR, "ucin1", ref ucInput, "用一句话描述你的词…", 200, 38f, !string.IsNullOrEmpty(ucInput), out enter);
+                    ApButton(new Rect(inR.xMax + 8f, fy + 6f + ucInH - 38f, btnW, 38f), "发言", delegate { UcSubmitMyDescription(); }, true);
                     if (enter && !string.IsNullOrEmpty(ucInput)) UcSubmitMyDescription();
                 }
                 else
@@ -1077,27 +1078,24 @@ namespace ParaAIChat
             }
             else if (ucStage == 4)
             {
-                // 赛后玩家聊天输入栏（想吐槽/辩解/复盘随时发，市民会接茬）
+                // 赛后玩家聊天输入栏（随字数自动叠高，想吐槽/辩解/复盘随时发，市民会接茬）
                 float btnW = 60f;
-                Rect inR = new Rect(px, fy + 2f, pw - btnW - 8f, 36f);
-                ApField(inR, 18f, true);
-                ApGhostTx(new Rect(inR.x + 12f, inR.y, inR.width - 24f, inR.height), "赛后说两句（吐槽、甩锅、复盘）…", ucInput);
-                bool enter = Event.current.type == EventType.KeyDown
-                    && (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter);
-                ucInput = GUI.TextField(new Rect(inR.x + 12f, inR.y + 7f, inR.width - 24f, 22f),
-                    ucInput == null ? "" : ucInput, 100, apInput);
-                ApButton(new Rect(inR.xMax + 8f, fy + 2f, btnW, 36f), "发送", delegate { UcSubmitAfterChat(); }, !ucBusy);
-                if (enter && !ucBusy && !string.IsNullOrEmpty(ucInput)) { UcSubmitAfterChat(); Event.current.Use(); }
+                Rect inR = new Rect(px, fy + 2f, pw - btnW - 8f, ucInH);
+                bool enter;
+                ApDrawAutoInput(inR, "ucin4", ref ucInput, "赛后说两句（吐槽、甩锅、复盘）…", 300, 36f, !ucBusy && !string.IsNullOrEmpty(ucInput), out enter);
+                ApButton(new Rect(inR.xMax + 8f, fy + 2f + ucInH - 36f, btnW, 36f), "发送", delegate { UcSubmitAfterChat(); }, !ucBusy);
+                if (enter && !ucBusy && !string.IsNullOrEmpty(ucInput)) UcSubmitAfterChat();
 
+                float actY = fy + ucInH + 8f;
                 float w3 = (pw - 12f) / 3f;
-                ApButton(new Rect(px, fy + 44f, w3, 38f),
+                ApButton(new Rect(px, actY, w3, 38f),
                     ucBusy ? "回复中…" : (ucAfterTalkDone ? "再听吐槽" : "听市民吐槽"),
                     delegate
                     {
                         if (!ucBusy) StartCoroutine(UcAfterTalkCo(ucGameGen));
                     }, !ucBusy && !ucAfterTalkDone);
                 string ucMemLbl = ucMemoBusy ? "写入中…" : (ucMemoSaved ? "已写入 ✓" : "写入记忆");
-                ApButton(new Rect(px + w3 + 6f, fy + 44f, w3, 38f), ucMemLbl, delegate
+                ApButton(new Rect(px + w3 + 6f, actY, w3, 38f), ucMemLbl, delegate
                 {
                     if (ucMemoBusy || ucMemoSaved) return;
                     ucMemoBusy = true;
@@ -1111,7 +1109,7 @@ namespace ParaAIChat
                         else ucErr = msg;
                     }));
                 }, false);
-                ApButton(new Rect(px + (w3 + 6f) * 2f, fy + 44f, w3, 38f), "再来一局", delegate
+                ApButton(new Rect(px + (w3 + 6f) * 2f, actY, w3, 38f), "再来一局", delegate
                 {
                     UcResetToLobby();
                 }, true);

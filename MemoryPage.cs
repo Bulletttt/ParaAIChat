@@ -24,7 +24,7 @@ namespace ParaAIChat
 
         private void OpenMemoryPage()
         {
-            if (chatWith != null) MemLoad(FileKeyOf(chatWith), true);
+            if (chatWith != null) MemLoad(MemScopeKeyOf(chatWith), true);
             memTab = 1;
             memEditOpen = false;
             memScroll = Vector2.zero;
