@@ -1846,17 +1846,22 @@ namespace ParaAIChat
             Rect view = new Rect(px, y, pw, areaH);
 
             float rowW = pw - 8f;
-            float contentH = 6f;
+            List<int> visIdx = new List<int>();
             for (int i = 0; i < moments.Count; i++)
-                contentH += MomentHeight(moments[i], rowW) + MP_CARD_GAP;
+                if (MomentVisibleToCurrentSelf(moments[i])) visIdx.Add(i);
+
+            float contentH = 6f;
+            for (int vi = 0; vi < visIdx.Count; vi++)
+                contentH += MomentHeight(moments[visIdx[vi]], rowW) + MP_CARD_GAP;
             if (contentH < areaH) contentH = areaH;
 
             Rect canvas = new Rect(0f, 0f, rowW, contentH);
             momentsScroll = DragScroll("moments", view, momentsScroll, contentH);
             momentsScroll = GUI.BeginScrollView(view, momentsScroll, canvas, false, false, GUIStyle.none, GUIStyle.none);
             float my = 6f;
-            for (int i = 0; i < moments.Count; i++)
+            for (int vi = 0; vi < visIdx.Count; vi++)
             {
+                int i = visIdx[vi];
                 float h = MomentHeight(moments[i], rowW);
                 Rect row = new Rect(4f, my, rowW, h);
                 DrawMomentBody(row, moments[i], i == momentSel);
@@ -2086,6 +2091,32 @@ namespace ParaAIChat
             }
             if (!LikesHasMe(m.likes)) names.Insert(0, MeName);
             m.likes = string.Join("、", names.ToArray());
+        }
+
+        // 绑定市民视角下，只展示「本人」及「当前绑定市民同家庭 + 真实关系网（members）」内市民的朋友圈动态；切回认识的人时原动态仍在
+        private bool MomentVisibleToCurrentSelf(Moment m)
+        {
+            if (m == null) return false;
+            if (!HasBoundSelf) return true;
+            string au = (m.author ?? "").Trim();
+            if (au.Length == 0) return true;
+            if (string.Equals(au, meBoundName, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(au, MeName, StringComparison.OrdinalIgnoreCase))
+                return true;
+            AssetCharacter selfC = GetBoundSelfChar();
+            if (selfC != null && string.Equals(au, NameOf(selfC), StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (members != null)
+            {
+                for (int i = 0; i < members.Count; i++)
+                {
+                    AssetCharacter c = members[i];
+                    if (c == null) continue;
+                    if (string.Equals(au, NameOf(c), StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            return false;
         }
 
         private int MomentIndexOf(Moment m)
