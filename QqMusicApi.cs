@@ -568,8 +568,7 @@ namespace ParaAIChat
             float sh = 248f;
             float sy = top + (bottom - top - sh) * 0.45f;
             Rect box = new Rect(px, sy, pw, sh);
-            ApFill(new Rect(box.x - 1f, box.y - 1f, box.width + 2f, box.height + 2f), 17f, WxLine);
-            ApFill(box, 16f, darkMode ? new Color(0.15f, 0.16f, 0.19f, 1f) : Color.white);
+            ApStrokeBox(box, 16f, darkMode ? new Color(0.15f, 0.16f, 0.19f, 1f) : Color.white, WxLine);
 
             GUI.Label(new Rect(box.x + 16f, box.y + 12f, box.width - 56f, 22f),
                 "登录 QQ 音乐", St(15, NsInk(), TextAnchor.MiddleLeft, true));

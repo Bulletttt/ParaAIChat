@@ -321,6 +321,32 @@ namespace ParaAIChat
             }
         }
 
+        // 按发起请求时锁定的文件路径与镜像方向追加单条私聊消息（防止等待 AI 回复期间切人导致写进新市民文件）
+        private void AppendChatFileAt(string destPath, string namePath, bool canonFlip, ChatMsg m)
+        {
+            if (string.IsNullOrEmpty(destPath) || m == null) return;
+            try
+            {
+                JArray arr = new JArray();
+                if (File.Exists(destPath))
+                {
+                    try { arr = JArray.Parse(File.ReadAllText(destPath, Encoding.UTF8)); }
+                    catch { arr = new JArray(); }
+                }
+                JObject o = new JObject();
+                o["mine"] = canonFlip ? !m.mine : m.mine;
+                o["text"] = m.text;
+                arr.Add(o);
+                string body = arr.ToString();
+                WriteJsonAtomic(destPath, body);
+                if (!string.IsNullOrEmpty(namePath)) WriteJsonAtomic(namePath, body);
+            }
+            catch (Exception e)
+            {
+                Logger.LogWarning("[AICHAT] append chat exact: " + e.Message);
+            }
+        }
+
         // 清掉某个角色的聊天记录（面板里"清空记录"用）
         private void ClearChatFile(AssetCharacter c)
         {

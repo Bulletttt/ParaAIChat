@@ -20,12 +20,17 @@ namespace ParaAIChat
     {
         private ConfigEntry<bool> cfgProactiveOn;
         private ConfigEntry<int> cfgProactiveCooldownMin;
+        private ConfigEntry<bool> cfgProactiveMuteSamePlace;
 
         private bool proBusy = false;
         private float proNextPoll = 0f;
         private float proNextAllowedAt = 0f;
         private readonly Dictionary<string, string> proLastEmo = new Dictionary<string, string>();
         private readonly Dictionary<string, float> proCharCooldown = new Dictionary<string, float>();
+        private readonly Dictionary<string, float> proMuteLogUntil = new Dictionary<string, float>();
+        // 记住最近一次「群聊转私聊」的上下文与气泡条数，在私聊里点重 roll 时保留群聊上下文且只删本次转来的气泡
+        private readonly Dictionary<string, string> proLastGroupHandoff = new Dictionary<string, string>();
+        private readonly Dictionary<string, int> proLastGroupHandoffCnt = new Dictionary<string, int>();
 
         // 附近刚散场的待跟进事件
         private AssetCharacter proPendingNearbyChar = null;
@@ -47,6 +52,9 @@ namespace ParaAIChat
             if (cfgProactiveCooldownMin == null)
                 cfgProactiveCooldownMin = Config.Bind("Proactive", "CooldownMinutes", 8,
                     "市民主动发微信的最小全局冷却时间（分钟）");
+            if (cfgProactiveMuteSamePlace == null)
+                cfgProactiveMuteSamePlace = Config.Bind("Proactive", "MuteSamePlace", true,
+                    "与当前市民在同一地块或正面对面交谈时，屏蔽对方主动发微信");
         }
 
         private bool ProactiveOn
@@ -57,6 +65,103 @@ namespace ParaAIChat
         private int ProactiveCooldownMin
         {
             get { InitProactiveCfg(); return Mathf.Clamp(cfgProactiveCooldownMin.Value, 1, 120); }
+        }
+
+        private bool ProactiveMuteSamePlaceOn
+        {
+            get { InitProactiveCfg(); return cfgProactiveMuteSamePlace.Value; }
+        }
+
+        // 检查目标市民是否正与当前市民在同一地块或面对面交谈（免得人就在眼前还弹私聊）
+        private bool IsProactiveMutedBySamePlace(AssetCharacter c, out string hitReason)
+        {
+            hitReason = "";
+            if (c == null) return false;
+            AssetCharacter selfC = HasBoundSelf ? GetBoundSelfChar() : GetGameSelectedChar();
+            if (selfC == null || selfC == c) return false;
+
+            // 1) 正处于同一个面对面 SocialGroup（正在当面聊天）
+            try
+            {
+                SocialGroupManager sgm = SocialGroupManager.Instance;
+                if (sgm != null)
+                {
+                    List<SocialGroup> groups = sgm.GetAllSocialGroups();
+                    if (groups != null)
+                    {
+                        ulong gSelf = selfC.GUID;
+                        ulong gOther = c.GUID;
+                        for (int i = 0; i < groups.Count; i++)
+                        {
+                            SocialGroup sg = groups[i];
+                            if (sg == null || sg.CharactersInGroup == null || sg.CharactersInGroup.Count < 2) continue;
+                            bool hasSelf = false, hasOther = false;
+                            for (int k = 0; k < sg.CharactersInGroup.Count; k++)
+                            {
+                                ulong mg = sg.CharactersInGroup[k];
+                                if (mg == gSelf) hasSelf = true;
+                                else if (mg == gOther) hasOther = true;
+                            }
+                            if (hasSelf && hasOther) { hitReason = "面对面交谈中"; return true; }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            // 任一方进了兔子洞（上班/上学/外出）或不在世界里可见时，OnLotPerimeterZone 可能仍残留自家地块，绝不能误判为“同地块”！
+            try
+            {
+                bool selfAway = (selfC.Data != null && selfC.Data.CurrentRabbitHole != 0UL) || !selfC.IsVisibleInWorld;
+                bool otherAway = (c.Data != null && c.Data.CurrentRabbitHole != 0UL) || !c.IsVisibleInWorld;
+                if (selfAway || otherAway) return false;
+            }
+            catch { }
+
+            // 2) 在同一地块（LotGUID / RealLotGUID 相同）
+            try
+            {
+                LotPerimeterZoneObject zSelf = (selfC.Data != null) ? selfC.Data.OnLotPerimeterZone : null;
+                LotPerimeterZoneObject zOther = (c.Data != null) ? c.Data.OnLotPerimeterZone : null;
+                if (zSelf != null && zOther != null)
+                {
+                    if ((zSelf.LotGUID != 0UL && zSelf.LotGUID == zOther.LotGUID)
+                        || (zSelf.RealLotGUID != 0UL && zSelf.RealLotGUID == zOther.RealLotGUID))
+                    {
+                        hitReason = "同一地块";
+                        return true;
+                    }
+                }
+            }
+            catch { }
+
+            // 3) 室外近距离碰面（16 米以内，与 BuildLocationFactLine 一致）
+            try
+            {
+                Transform tSelf = FindCharacterVisual(selfC);
+                Transform tOther = FindCharacterVisual(c);
+                if (tSelf != null && tOther != null && Vector3.Distance(tSelf.position, tOther.position) <= 16f)
+                {
+                    hitReason = "近距离碰面";
+                    return true;
+                }
+            }
+            catch { }
+
+            return false;
+        }
+
+        private void LogProactiveMuted(AssetCharacter c, string reason)
+        {
+            if (c == null) return;
+            string k = FileKeyOf(c);
+            float now = Time.realtimeSinceStartup;
+            float until;
+            if (proMuteLogUntil.TryGetValue(k, out until) && now < until) return;
+            proMuteLogUntil[k] = now + 120f;
+            string nm = NameOf(c);
+            Logger.LogInfo("[PROACTIVE] muted (" + reason + "): " + nm);
+            DiagOk("免打扰", "已拦截 " + nm + " 主动私聊（" + reason + "）");
         }
 
         // 附近面对面散场时登记一次候选跟进（18 秒后触发，若在冷却内则自动跳过）
@@ -191,6 +296,13 @@ namespace ParaAIChat
             if (c == null || IsBoundSelf(c)) return false;
             // 已故或正在睡觉的市民绝不主动发微信
             if (IsCharDead(c) || IsCharSleeping(c)) return false;
+            // 同地块或面对面交谈时屏蔽主动私聊
+            string muteWhy;
+            if (ProactiveMuteSamePlaceOn && IsProactiveMutedBySamePlace(c, out muteWhy))
+            {
+                LogProactiveMuted(c, muteWhy);
+                return false;
+            }
             // 正在和 TA 私聊时不重复主动弹窗
             if (open && page == 2 && chatWith == c) return false;
             float nextC;
@@ -206,12 +318,41 @@ namespace ParaAIChat
             return true;
         }
 
-        private IEnumerator ProactiveSendCo(AssetCharacter who, string triggerReason)
+        // 群聊转私聊：角色在群里明确答应「这就私聊发你」后，延迟 3 秒立刻由 TA 发起真实私聊（不受全局冷却与同地块免打扰阻拦）
+        private IEnumerator ProactiveGroupHandoffCo(AssetCharacter who, string dmReason, string groupContext)
+        {
+            if (who == null) yield break;
+            string originSelfKey = HasBoundSelf ? (meBoundKey ?? "") : "";
+            yield return new WaitForSecondsRealtime(2.8f);
+            float waitStart = Time.realtimeSinceStartup;
+            while (proBusy && Time.realtimeSinceStartup - waitStart < 10f)
+                yield return new WaitForSecondsRealtime(0.4f);
+            if (proBusy) yield break;
+            string curSelfKey = HasBoundSelf ? (meBoundKey ?? "") : "";
+            if (!string.Equals(originSelfKey, curSelfKey, StringComparison.OrdinalIgnoreCase)) yield break;
+            if (IsBoundSelf(who) || IsCharDead(who)) yield break;
+
+            string voiceHint = VoiceReady()
+                ? "\n（语音条格式：如果刚才答应发语音/清唱/哼歌，**必须**单独一行写 [语音:要说或要唱的具体内容]，绝不要只打字说「刚录完发你了」却不发 [语音:...]！）"
+                : "";
+            string trigger = "你刚刚在群聊里决定立刻单独私聊对方（事由：" + WxClip(dmReason, 60) + "）。\n"
+                + "【刚才群聊现场（最近 8 条）】\n" + WxClip(groupContext, 360) + "\n"
+                + "现在请你紧接群里刚才答应的事直接给对方发 1~2 条私聊消息（不要突然提不相干的旧私聊话题）。" + voiceHint;
+            Logger.LogInfo("[PROACTIVE] group-to-DM handoff -> " + NameOf(who));
+            yield return StartCoroutine(ProactiveSendCo(who, trigger, true));
+        }
+
+        private IEnumerator ProactiveSendCo(AssetCharacter who, string triggerReason, bool bypassQuiet = false, bool showTyping = false)
         {
             proBusy = true;
-            float cdSec = ProactiveCooldownMin * 60f;
-            proNextAllowedAt = Time.realtimeSinceStartup + cdSec;
-            proCharCooldown[FileKeyOf(who)] = Time.realtimeSinceStartup + Mathf.Max(cdSec * 1.5f, 600f);
+            if (showTyping) { sending = true; pendingFor = who; }
+            string sentSelfKey = HasBoundSelf ? (meBoundKey ?? "") : "";
+            if (!bypassQuiet)
+            {
+                float cdSec = ProactiveCooldownMin * 60f;
+                proNextAllowedAt = Time.realtimeSinceStartup + cdSec;
+                proCharCooldown[FileKeyOf(who)] = Time.realtimeSinceStartup + Mathf.Max(cdSec * 1.5f, 600f);
+            }
 
             List<LlmTurn> turns = new List<LlmTurn>();
             // 附带最近 12 条私聊记录，确保完整带上玩家刚才说的话与上下文氛围（自动翻译红包/表情/图片标记）
@@ -221,6 +362,7 @@ namespace ParaAIChat
             if (isDaily && hist.Count >= 1 && !hist[hist.Count - 1].mine)
             {
                 proBusy = false;
+                if (showTyping) { sending = false; pendingFor = null; }
                 yield break;
             }
             StringBuilder proScan = new StringBuilder(triggerReason ?? "");
@@ -262,33 +404,74 @@ namespace ParaAIChat
                 delegate(string e) { err = e; });
 
             proBusy = false;
+            if (showTyping) { sending = false; pendingFor = null; }
             if (err != null || string.IsNullOrEmpty(reply))
             {
-                if (err != null) Logger.LogWarning("[PROACTIVE] fail: " + err);
+                if (err != null) { Logger.LogWarning("[PROACTIVE] fail: " + err); if (showTyping) chatErr = err; }
+                yield break;
+            }
+            // 等待 LLM 期间若玩家切换了扮演市民、或双方刚好走到一起/开始面对面交谈，立刻中止发送不串台不打扰
+            string nowSelfKey = HasBoundSelf ? (meBoundKey ?? "") : "";
+            if (!string.Equals(sentSelfKey, nowSelfKey, StringComparison.OrdinalIgnoreCase) || IsBoundSelf(who))
+            {
+                Logger.LogInfo("[PROACTIVE] aborted (bound self changed during request)");
+                yield break;
+            }
+            string postMuteWhy;
+            if (!bypassQuiet && ProactiveMuteSamePlaceOn && IsProactiveMutedBySamePlace(who, out postMuteWhy))
+            {
+                LogProactiveMuted(who, postMuteWhy);
                 yield break;
             }
 
             List<string> lines = new List<string>();
+            List<string> voiceLines = new List<string>();
             string[] rawLines = reply.Replace("\r", "").Split('\n');
             for (int i = 0; i < rawLines.Length && lines.Count < 3; i++)
             {
                 string rawLn = rawLines[i].Trim();
                 if (rawLn.Length == 0) continue;
-                int rpA; string rpN; string stkN;
-                if (TryParseAiRedPacketLine(rawLn, out rpA, out rpN))
+                int rpA; string rpN; string stkN; string vLine;
+                if (TryExtractVoiceCmd(rawLn, out vLine))
+                {
+                    if (VoiceReady())
+                    {
+                        lines.Add(EncodeVoiceMsg("__GEN__", 0, vLine));
+                        voiceLines.Add(vLine);
+                    }
+                    else
+                    {
+                        lines.Add(WxCleanEmoji(vLine));
+                        voiceLines.Add("");
+                    }
+                }
+                else if (TryParseAiRedPacketLine(rawLn, out rpA, out rpN))
+                {
                     lines.Add(FormatRedPacket(rpA, rpN, 0));
+                    voiceLines.Add("");
+                }
                 else if (TryParseAiStickerLine(rawLn, out stkN))
+                {
                     lines.Add(FormatSticker(stkN));
+                    voiceLines.Add("");
+                }
                 else
                 {
                     string ln = WxCleanEmoji(rawLn);
-                    if (ln.Length > 0) lines.Add(ln);
+                    if (ln.Length > 0) { lines.Add(ln); voiceLines.Add(""); }
                 }
             }
             if (lines.Count == 0) yield break;
 
-            // 写入私聊历史（若当前正停在 TA 的聊天页则同步追加到内存 chat）
-            bool isCurrentChat = (chatWith == who);
+            // 写入私聊历史（无论玩家此刻是否在 TA 的聊天页，语音条均真实在后台合成并回写，绝不无实物表演！）
+            bool isCurrentChat = (chatWith != null && FileKeyOf(chatWith) == FileKeyOf(who));
+            string destChatP = ChatPath(who);
+            string destNameP = ChatNamePath(who);
+            if (bypassQuiet && !string.IsNullOrEmpty(destChatP))
+            {
+                proLastGroupHandoff[destChatP] = triggerReason;
+                proLastGroupHandoffCnt[destChatP] = lines.Count;
+            }
             if (isCurrentChat)
             {
                 for (int i = 0; i < lines.Count; i++)
@@ -297,6 +480,8 @@ namespace ParaAIChat
                     cm.mine = false;
                     cm.text = lines[i];
                     chat.Add(cm);
+                    if (!string.IsNullOrEmpty(voiceLines[i]) && VoiceReady())
+                        VoiceTriggerForMsg(who, cm, voiceLines[i]);
                 }
                 SaveChat();
                 scrollBottom = true;
@@ -304,9 +489,14 @@ namespace ParaAIChat
             else
             {
                 AppendChatToDisk(who, lines);
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    if (!string.IsNullOrEmpty(voiceLines[i]) && VoiceReady())
+                        VoiceTriggerForDiskMsg(who, destChatP, destNameP, lines[i], voiceLines[i]);
+                }
             }
 
-            if (!(PhoneOpenNow && page == 2 && chatWith == who))
+            if (!(PhoneOpenNow && page == 2 && isCurrentChat))
                 WxUnreadAdd(who);
             wxConvNext = 0f;
 
@@ -318,6 +508,59 @@ namespace ParaAIChat
             proBannerUntil = proBannerShowAt + 7.5f;
             FbRecordHistory("微信 · " + proBannerName, proBannerPreview, WxAcc);
             Logger.LogInfo("[PROACTIVE] sent from " + proBannerName + ": " + proBannerPreview);
+        }
+
+        // 后台为尚未打开聊天页的主动私聊语音条合成音频，完成后同步替换磁盘与（若玩家已点进聊天页）内存中的占位气泡
+        private void VoiceTriggerForDiskMsg(AssetCharacter who, string destPath, string namePath, string placeholderText, string line)
+        {
+            if (who == null || string.IsNullOrEmpty(line) || !VoiceReady()) return;
+            string fn = "v_" + DateTime.Now.ToString("MMdd_HHmmss") + "_" + UnityEngine.Random.Range(100, 999)
+                + "." + ((cfgVoiceFormat.Value == "wav") ? "wav" : "mp3");
+            StartCoroutine(VoiceGenerateCo(who, line, fn, delegate (bool ok, int sec, string info)
+            {
+                string finalText = ok ? EncodeVoiceMsg(fn, sec, line) : EncodeVoiceMsg("__ERR__", 0, line);
+                // 1) 若玩家等待期间已点进该聊天页，直接更新内存气泡并存盘
+                if (chatWith != null && string.Equals(ChatPath(chatWith), destPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    for (int i = chat.Count - 1; i >= 0; i--)
+                    {
+                        if (chat[i].text == placeholderText)
+                        {
+                            chat[i].text = finalText;
+                            SaveChat();
+                            wxConvNext = 0f;
+                            return;
+                        }
+                    }
+                }
+                // 2) 仍在后台：直接替换磁盘文件里的占位语音条
+                try
+                {
+                    if (!string.IsNullOrEmpty(destPath) && File.Exists(destPath))
+                    {
+                        JArray arr = JArray.Parse(File.ReadAllText(destPath, Encoding.UTF8));
+                        bool changed = false;
+                        for (int i = arr.Count - 1; i >= 0; i--)
+                        {
+                            string t0 = arr[i]["text"] == null ? "" : (string)arr[i]["text"];
+                            if (t0 == placeholderText)
+                            {
+                                arr[i]["text"] = finalText;
+                                changed = true;
+                                break;
+                            }
+                        }
+                        if (changed)
+                        {
+                            string body = arr.ToString();
+                            WriteJsonAtomic(destPath, body);
+                            if (!string.IsNullOrEmpty(namePath)) WriteJsonAtomic(namePath, body);
+                            wxConvNext = 0f;
+                        }
+                    }
+                }
+                catch (Exception e) { Logger.LogWarning("[VOICE] disk replace fail: " + e.Message); }
+            }));
         }
 
         private List<ChatMsg> LoadChatListFor(AssetCharacter c)
@@ -400,8 +643,7 @@ namespace ParaAIChat
             GUI.color = new Color(1f, 1f, 1f, alpha);
 
             Rect card = new Rect(bx, by, bw, bh);
-            ApFill(new Rect(card.x - 1f, card.y - 1f, card.width + 2f, card.height + 2f), 19f, WxLine);
-            ApFill(card, 18f, WxFloat);
+            ApStrokeBox(card, 18f, WxFloat, WxLine);
 
             // 左侧头像
             Rect avR = new Rect(card.x + 12f, card.y + 11f, 40f, 40f);

@@ -61,12 +61,24 @@ namespace ParaAIChat
 
         // 新建 / 重设时间浮层状态
         private bool dtSheetOpen = false;
+        private bool dtFocusTitlePending = false;
         private string dtEditId = "";       // 空 = 新建，非空 = 重设/编辑已有任务
         private string dtDraftTitle = "";
         private int dtDraftMode = 1;        // 默认游戏时间
         private int dtDraftH = 19;
         private int dtDraftM = 0;
+        private string dtDraftHStr = "19";
+        private string dtDraftMStr = "00";
         private string dtDraftCountdownMin = "15";
+
+        private static string DtDigitsOnly(string s, int maxLen)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            StringBuilder sb = new StringBuilder(maxLen);
+            for (int i = 0; i < s.Length && sb.Length < maxLen; i++)
+                if (s[i] >= '0' && s[i] <= '9') sb.Append(s[i]);
+            return sb.ToString();
+        }
 
         // 随手记自动保存（无损兼容原 notes.txt）
         private string dtNotesLastSavedText = null;
@@ -472,8 +484,7 @@ namespace ParaAIChat
             Color xBgCol = darkMode ? new Color(1f, 1f, 1f, 0.10f) : new Color(0f, 0f, 0f, 0.06f);
             Color xIcCol = darkMode ? new Color(0.8f, 0.84f, 0.9f, 0.9f) : WxSub;
 
-            ApFill(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), 20f, rimCol);
-            ApFill(r, 19f, bgCol);
+            ApStrokeBox(r, 19f, bgCol, rimCol);
 
             // 左侧铃铛图标圆徽（严格垂直居中）
             Rect bellBg = new Rect(r.x + 12f, Mathf.Round(r.y + (bh - 32f) * 0.5f), 32f, 32f);
@@ -672,6 +683,7 @@ namespace ParaAIChat
         private void DtOpenSheet(DailyTaskItem edit)
         {
             dtSheetOpen = true;
+            dtFocusTitlePending = true;
             if (edit == null)
             {
                 dtEditId = "";
@@ -696,12 +708,19 @@ namespace ParaAIChat
                 dtDraftM = edit.targetM;
                 dtDraftCountdownMin = "15";
             }
+            dtDraftHStr = Mathf.Clamp(dtDraftH, 0, 23).ToString("00");
+            dtDraftMStr = Mathf.Clamp(dtDraftM, 0, 59).ToString("00");
         }
 
         private void DtCommitSheet()
         {
             string ttl = (dtDraftTitle ?? "").Trim();
             if (ttl.Length == 0) return;
+
+            int ph;
+            if (int.TryParse((dtDraftHStr ?? "").Trim(), out ph)) dtDraftH = Mathf.Clamp(ph, 0, 23);
+            int pm;
+            if (int.TryParse((dtDraftMStr ?? "").Trim(), out pm)) dtDraftM = Mathf.Clamp(pm, 0, 59);
 
             DailyTaskItem t = string.IsNullOrEmpty(dtEditId) ? null : DtFindById(dtEditId);
             if (t == null)
@@ -810,7 +829,7 @@ namespace ParaAIChat
 
             // 顶栏：左侧极简返回圆钮 + 超大号「笔记 / 待办」双 Tab（零多余装饰）
             WxBackBtn(new Rect(px, y + 6f, 26f, 26f));
-            if (GUI.Button(new Rect(px - 6f, y, 38f, 38f), GUIContent.none, GUIStyle.none))
+            if (!dtSheetOpen && GUI.Button(new Rect(px - 6f, y, 38f, 38f), GUIContent.none, GUIStyle.none))
             {
                 dtSheetOpen = false;
                 page = 0;
@@ -826,8 +845,8 @@ namespace ParaAIChat
             // 底部 2.5px 暖琥珀指示短条，给两个大字稳住同一条视觉基线
             Rect actTabR = (dtTab == 0) ? tNoteR : tTodoR;
             ApFill(new Rect(actTabR.x + 8f, actTabR.yMax - 1f, 24f, 2.5f), 1.25f, new Color(1f, 0.65f, 0.08f, 1f));
-            if (GUI.Button(tNoteR, GUIContent.none, GUIStyle.none)) { dtTab = 0; dtSheetOpen = false; }
-            if (GUI.Button(tTodoR, GUIContent.none, GUIStyle.none)) { dtTab = 1; dtSheetOpen = false; }
+            if (!dtSheetOpen && GUI.Button(tNoteR, GUIContent.none, GUIStyle.none)) { dtTab = 0; dtSheetOpen = false; }
+            if (!dtSheetOpen && GUI.Button(tTodoR, GUIContent.none, GUIStyle.none)) { dtTab = 1; dtSheetOpen = false; }
 
             y += 46f;
 
@@ -1100,11 +1119,10 @@ namespace ParaAIChat
             GUI.EndScrollView();
         }
 
-        // ---------- Tab 1：待办极简清单（小米笔记风单列圆角白卡 + 保留定时提醒 & 底部浮层） ----------
+        // ---------- Tab 1：待办极简清单（单列圆角卡片 + Things 3 悬浮写待办浮卡） ----------
         private void DrawTodosMinimalTab(float px, float y, float pw)
         {
-            float sheetH = dtSheetOpen ? 196f : 0f;
-            float viewH = PanelRect.y + H - y - sheetH - 14f;
+            float viewH = PanelRect.y + H - y - 14f;
             if (viewH < 100f) viewH = 100f;
             Rect viewR = new Rect(px, y, pw, viewH);
             float cw = pw - 2f;
@@ -1132,7 +1150,8 @@ namespace ParaAIChat
                 Event.current.Use();
             }
 
-            dtScroll = DragScroll("daily_tasks", viewR, dtScroll, contentH);
+            if (!dtSheetOpen)
+                dtScroll = DragScroll("daily_tasks", viewR, dtScroll, contentH);
             dtScroll = GUI.BeginScrollView(viewR, dtScroll, new Rect(0f, 0f, cw, Mathf.Max(viewH, contentH)),
                 false, false, GUIStyle.none, GUIStyle.none);
 
@@ -1154,7 +1173,7 @@ namespace ParaAIChat
                     GUI.Label(new Rect(4f, cy, cw - 90f, 20f), "已完成（" + doneList.Count + "）", St(11, WxDim, TextAnchor.MiddleLeft, false));
                     Rect clrR = new Rect(cw - 72f, cy, 70f, 20f);
                     GUI.Label(clrR, "清空已完成", St(10, WxDim, TextAnchor.MiddleRight, false));
-                    if (GUI.Button(clrR, GUIContent.none, GUIStyle.none))
+                    if (!dtSheetOpen && GUI.Button(clrR, GUIContent.none, GUIStyle.none))
                     {
                         for (int k = dtTasks.Count - 1; k >= 0; k--)
                             if (dtTasks[k] != null && dtTasks[k].done) dtTasks.RemoveAt(k);
@@ -1171,7 +1190,53 @@ namespace ParaAIChat
             GUI.EndScrollView();
 
             if (dtSheetOpen)
-                DrawDailyTaskSheet(px, PanelRect.y + H - sheetH - 10f, pw, sheetH);
+            {
+                bool hasTimeBar = (dtDraftMode != 0);
+                float cardH = hasTimeBar ? 198f : 144f;
+                float cardW = pw - 4f;
+                float cardX = Mathf.Round(px + 2f);
+                float cardY = Mathf.Round(PanelRect.y + H - cardH - 22f);
+                Rect cardR = new Rect(cardX, cardY, cardW, cardH);
+
+                // 全屏柔暗遮罩：严格贴合手机真机圆角（RADIUS=42 / 平板 26），绝不溢出机身边框
+                float scrimRad = IsTabletView() ? 25f : (RADIUS - 1f);
+                Rect scrimRect = new Rect(PanelRect.x + 1f, PanelRect.y + 1f, PanelRect.width - 2f, PanelRect.height - 2f);
+                ApFill(scrimRect, scrimRad, new Color(0f, 0f, 0f, darkMode ? 0.50f : 0.32f));
+
+                // 键盘快捷键：Esc 收起，Enter 提交
+                if (Event.current.type == EventType.KeyDown)
+                {
+                    if (Event.current.keyCode == KeyCode.Escape)
+                    {
+                        dtSheetOpen = false;
+                        GUI.FocusControl(null);
+                        Event.current.Use();
+                        return;
+                    }
+                    if ((Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter)
+                        && string.IsNullOrEmpty(Input.compositionString)
+                        && !string.IsNullOrEmpty((dtDraftTitle ?? "").Trim()))
+                    {
+                        DtCommitSheet();
+                        GUI.FocusControl(null);
+                        Event.current.Use();
+                        return;
+                    }
+                }
+
+                // 点击浮卡外遮罩直接收起
+                if (Event.current.type == EventType.MouseDown
+                    && PanelRect.Contains(Event.current.mousePosition)
+                    && !cardR.Contains(Event.current.mousePosition))
+                {
+                    dtSheetOpen = false;
+                    GUI.FocusControl(null);
+                    Event.current.Use();
+                    return;
+                }
+
+                DrawDailyTaskSheet(cardR.x, cardR.y, cardR.width, cardR.height);
+            }
             else
             {
                 DtDrawAmberFab(fabR);
@@ -1198,7 +1263,7 @@ namespace ParaAIChat
                 ApFill(chkR, 5f, darkMode ? new Color(1f, 1f, 1f, 0.26f) : new Color(0f, 0f, 0f, 0.22f));
                 ApFill(new Rect(chkR.x + 1.5f, chkR.y + 1.5f, chkR.width - 3f, chkR.height - 3f), 3.8f, WxFloat);
             }
-            if (GUI.Button(new Rect(chkR.x - 6f, chkR.y - 6f, 32f, 32f), GUIContent.none, GUIStyle.none))
+            if (!dtSheetOpen && GUI.Button(new Rect(chkR.x - 6f, chkR.y - 6f, 32f, 32f), GUIContent.none, GUIStyle.none))
             {
                 DtMarkDone(t, !t.done);
                 return;
@@ -1207,7 +1272,7 @@ namespace ParaAIChat
             // 右侧删除按钮
             Rect delR = new Rect(r.xMax - 32f, Mathf.Round(r.y + (rh - 24f) * 0.5f), 24f, 24f);
             IcDraw(new Rect(delR.x + 6f, delR.y + 6f, 12f, 12f), "trash", WxDim);
-            if (GUI.Button(delR, GUIContent.none, GUIStyle.none))
+            if (!dtSheetOpen && GUI.Button(delR, GUIContent.none, GUIStyle.none))
             {
                 dtTasks.Remove(t);
                 if (dtBannerTaskId == t.id) dtBannerTaskId = "";
@@ -1225,7 +1290,7 @@ namespace ParaAIChat
             else if (t.timeMode == 0)
             {
                 GUI.Label(new Rect(txX, r.y, txW, rh), t.title, St(13, WxInk, TextAnchor.MiddleLeft, false));
-                if (GUI.Button(new Rect(txX, r.y, txW, rh), GUIContent.none, GUIStyle.none)) DtOpenSheet(t);
+                if (!dtSheetOpen && GUI.Button(new Rect(txX, r.y, txW, rh), GUIContent.none, GUIStyle.none)) DtOpenSheet(t);
             }
             else
             {
@@ -1233,7 +1298,7 @@ namespace ParaAIChat
                 string badge = DtTimeBadgeText(t);
                 Color bCol = t.ringing ? new Color(0.95f, 0.42f, 0.12f, 1f) : amber;
                 GUI.Label(new Rect(txX, r.y + 30f, txW, 16f), badge, St(10, bCol, TextAnchor.MiddleLeft, false));
-                if (GUI.Button(new Rect(txX, r.y, txW, rh), GUIContent.none, GUIStyle.none)) DtOpenSheet(t);
+                if (!dtSheetOpen && GUI.Button(new Rect(txX, r.y, txW, rh), GUIContent.none, GUIStyle.none)) DtOpenSheet(t);
             }
         }
 
@@ -1303,107 +1368,204 @@ namespace ParaAIChat
             }
         }
 
-        // 新建 / 重设时间浮层（严格像素对齐，支持游戏时间 / 现实时间 / 现实倒计时 xxx 分钟）
+        // 新建 / 重设时间浮层（方案 C · Things 3 悬浮卡片：无框直输 + 4 胶囊模式 + 整合时间胶囊 + 暖琥珀圆形 ✓）
         private void DrawDailyTaskSheet(float x, float y, float w, float h)
         {
-            Rect r = new Rect(x, y, w, h);
-            ApCard(r);
-            float iy = y + 10f;
-
-            // 顶栏标题 + 右侧 × 关闭图标
-            GUI.Label(new Rect(x + 12f, iy, w - 50f, 20f),
-                string.IsNullOrEmpty(dtEditId) ? "新建每日任务" : "重设任务与提醒时间",
-                St(12, WxInk, TextAnchor.MiddleLeft, false));
-            Rect closeR = new Rect(x + w - 32f, iy - 2f, 24f, 24f);
-            IcDraw(new Rect(closeR.x + 6f, closeR.y + 6f, 12f, 12f), "x", WxSub);
-            if (GUI.Button(closeR, GUIContent.none, GUIStyle.none)) { dtSheetOpen = false; return; }
-            iy += 26f;
-
-            // 任务标题输入框
-            Rect inR = new Rect(x + 12f, iy, w - 24f, 32f);
-            ApField(inR, 10f, GUI.GetNameOfFocusedControl() == "dt_title");
-            ApGhostTx(new Rect(inR.x + 10f, inR.y + 6f, inR.width - 20f, 20f), "输入待办内容（如：晚上去咖啡厅）", dtDraftTitle);
-            GUI.SetNextControlName("dt_title");
-            dtDraftTitle = GUI.TextField(new Rect(inR.x + 10f, inR.y + 5f, inR.width - 20f, 22f), dtDraftTitle ?? "", 40, apInput);
-            iy += 40f;
-
-            // 提醒类型 4 段选择：无定时 / 游戏时间 / 现实时间 / 现实N分后
-            string[] modes = new string[] { "无定时", "游戏时间", "现实时间", "现实倒计时" };
-            float mw = (w - 24f - 12f) / 4f;
+            Rect r = ApSnapRect(new Rect(x, y, w, h));
             Color amber = new Color(1f, 0.584f, 0f, 1f);
-            for (int mi = 0; mi < 4; mi++)
+            Color subFill = darkMode ? new Color(1f, 1f, 1f, 0.08f) : new Color(0f, 0f, 0f, 0.055f);
+            Color pillFocusBorder = new Color(amber.r, amber.g, amber.b, 0.80f);
+
+            // 柔和悬浮投影 + 2× SDF 卡片主体（2077 皮肤自动沿用斜切战术卡）
+            if (uiSkin == 5)
             {
-                Rect mR = new Rect(x + 12f + mi * (mw + 4f), iy, mw, 24f);
-                bool on = (dtDraftMode == mi);
-                ApFill(mR, 12f, on ? amber : (darkMode ? new Color(1f, 1f, 1f, 0.08f) : new Color(0f, 0f, 0f, 0.05f)));
-                GUI.Label(mR, modes[mi], St(10, on ? Color.white : WxSub, TextAnchor.MiddleCenter, false));
-                if (GUI.Button(mR, GUIContent.none, GUIStyle.none)) dtDraftMode = mi;
-            }
-            iy += 32f;
-
-            // 时间参数区（height = 32f）
-            if (dtDraftMode == 1 || dtDraftMode == 2)
-            {
-                // 小时 / 分钟步进器（严格垂直居中）
-                float sx = x + 12f;
-                if (DtStepBtn(new Rect(sx, iy + 2f, 26f, 26f), "-")) dtDraftH = (dtDraftH + 23) % 24;
-                GUI.Label(new Rect(sx + 28f, iy + 2f, 34f, 26f), dtDraftH.ToString("00"), St(14, WxInk, TextAnchor.MiddleCenter, false));
-                if (DtStepBtn(new Rect(sx + 64f, iy + 2f, 26f, 26f), "+")) dtDraftH = (dtDraftH + 1) % 24;
-
-                GUI.Label(new Rect(sx + 92f, iy + 2f, 12f, 26f), ":", St(14, WxSub, TextAnchor.MiddleCenter, false));
-
-                if (DtStepBtn(new Rect(sx + 106f, iy + 2f, 26f, 26f), "-")) dtDraftM = (dtDraftM + 55) % 60;
-                GUI.Label(new Rect(sx + 134f, iy + 2f, 34f, 26f), dtDraftM.ToString("00"), St(14, WxInk, TextAnchor.MiddleCenter, false));
-                if (DtStepBtn(new Rect(sx + 170f, iy + 2f, 26f, 26f), "+")) dtDraftM = (dtDraftM + 5) % 60;
-
-                // 右侧快捷按钮「现在+1h」
-                Rect qR = new Rect(x + w - 72f, iy + 3f, 60f, 24f);
-                ApFill(qR, 12f, new Color(amber.r, amber.g, amber.b, 0.16f));
-                GUI.Label(qR, "整点", St(10, amber, TextAnchor.MiddleCenter, false));
-                if (GUI.Button(qR, GUIContent.none, GUIStyle.none)) dtDraftM = 0;
-            }
-            else if (dtDraftMode == 3)
-            {
-                // 现实倒计时：快捷 5/10/30 分 + 自定义 xxx 分钟输入
-                float sx = x + 12f;
-                int[] presets = new int[] { 5, 10, 30 };
-                for (int pi = 0; pi < presets.Length; pi++)
-                {
-                    Rect pR = new Rect(sx, iy + 3f, 40f, 24f);
-                    bool hit = (dtDraftCountdownMin == presets[pi].ToString());
-                    ApFill(pR, 12f, hit ? amber : (darkMode ? new Color(1f, 1f, 1f, 0.08f) : new Color(0f, 0f, 0f, 0.05f)));
-                    GUI.Label(pR, presets[pi] + "分", St(10, hit ? Color.white : WxInk, TextAnchor.MiddleCenter, false));
-                    if (GUI.Button(pR, GUIContent.none, GUIStyle.none)) dtDraftCountdownMin = presets[pi].ToString();
-                    sx = pR.xMax + 6f;
-                }
-                Rect numR = new Rect(sx + 4f, iy + 1f, 48f, 28f);
-                ApField(numR, 8f, GUI.GetNameOfFocusedControl() == "dt_mins");
-                GUI.SetNextControlName("dt_mins");
-                dtDraftCountdownMin = GUI.TextField(new Rect(numR.x + 6f, numR.y + 4f, numR.width - 12f, 20f), dtDraftCountdownMin ?? "15", 3, apInput);
-                GUI.Label(new Rect(numR.xMax + 5f, iy + 2f, 70f, 26f), "分钟后提醒", St(10, WxSub, TextAnchor.MiddleLeft, false));
+                ApFill(new Rect(r.x, r.y + 4f, r.width, r.height), 8f, new Color(0f, 0f, 0f, 0.36f));
+                ApCard(r);
             }
             else
             {
-                GUI.Label(new Rect(x + 14f, iy + 2f, w - 28f, 26f), "仅作为待办事项打卡，不设置闹钟提醒", St(11, WxSub, TextAnchor.MiddleLeft, false));
+                ApFill(new Rect(r.x, r.y + 5f, r.width, r.height), 20f, new Color(0f, 0f, 0f, darkMode ? 0.36f : 0.14f));
+                ApStrokeBox(r, 20f, WxFloat, darkMode ? new Color(1f, 1f, 1f, 0.12f) : WxLine);
+            }
+
+            float ix = r.x + 16f;
+            float iw = r.width - 32f;
+            float iy = r.y + 16f;
+
+            // 1) 无框直输行：左侧圆角方框勾选图标 + 大号无框输入
+            Rect chkR = new Rect(ix, iy + 4f, 18f, 18f);
+            ApStrokeBox(chkR, 5f, WxFloat, darkMode ? new Color(1f, 1f, 1f, 0.30f) : new Color(0f, 0f, 0f, 0.24f));
+
+            Rect inR = new Rect(ix + 26f, iy, iw - 26f, 26f);
+            GUIStyle ttlSt = St(15, WxInk, TextAnchor.MiddleLeft, false);
+            ttlSt.normal.background = null;
+            ttlSt.focused.background = null;
+            ttlSt.hover.background = null;
+            ttlSt.active.background = null;
+            if (string.IsNullOrEmpty(dtDraftTitle))
+                GUI.Label(inR, string.IsNullOrEmpty(dtEditId) ? "新待办…" : "待办内容…", St(15, WxDim, TextAnchor.MiddleLeft, false));
+            GUI.SetNextControlName("dt_title");
+            dtDraftTitle = GUI.TextField(inR, dtDraftTitle ?? "", 40, ttlSt);
+            if (dtFocusTitlePending && Event.current.type == EventType.Repaint)
+            {
+                GUI.FocusControl("dt_title");
+                dtFocusTitlePending = false;
             }
             iy += 38f;
 
-            // 确认保存按钮（带勾选图标，严格居中）
-            Rect saveR = new Rect(x + 12f, iy, w - 24f, 34f);
+            // 2) 紧凑 4 胶囊模式条：不提醒 / 游戏 / 现实 / 倒计时
+            string[] modes = new string[] { "不提醒", "游戏", "现实", "倒计时" };
+            for (int mi = 0; mi < 4; mi++)
+            {
+                Rect mR = ApGridCell(ix, iy, iw, 4, mi, 6f, 26f);
+                bool on = (dtDraftMode == mi);
+                ApFill(mR, 13f, on ? amber : subFill);
+                GUI.Label(mR, modes[mi], St(11, on ? Color.white : WxSub, TextAnchor.MiddleCenter, false));
+                if (GUI.Button(mR, GUIContent.none, GUIStyle.none))
+                {
+                    dtDraftMode = mi;
+                    GUI.FocusControl(null);
+                }
+            }
+            iy += 38f;
+
+            // 3) 整合胶囊时间条（不提醒时直接隐藏，卡片自动收紧）
+            if (dtDraftMode == 1 || dtDraftMode == 2)
+            {
+                Rect barR = ApSnapRect(new Rect(ix, iy, iw, 44f));
+                ApFill(barR, 16f, subFill);
+
+                // 左右圆形 − / + 微调小时按钮
+                Rect minusR = new Rect(barR.x + 8f, barR.y + 8f, 28f, 28f);
+                if (DtCircleStepBtn(minusR, "-"))
+                {
+                    dtDraftH = (dtDraftH + 23) % 24;
+                    dtDraftHStr = dtDraftH.ToString("00");
+                    GUI.FocusControl(null);
+                }
+                Rect plusR = new Rect(barR.xMax - 36f, barR.y + 8f, 28f, 28f);
+                if (DtCircleStepBtn(plusR, "+"))
+                {
+                    dtDraftH = (dtDraftH + 1) % 24;
+                    dtDraftHStr = dtDraftH.ToString("00");
+                    GUI.FocusControl(null);
+                }
+
+                // 居中大号可手输 HH : mm
+                float grpW = 108f;
+                float gx = Mathf.Round(barR.x + (barR.width - grpW) * 0.5f);
+                float gy = barR.y + 7f;
+                GUIStyle tmInSt = St(18, WxInk, TextAnchor.MiddleCenter, false);
+                tmInSt.normal.background = null;
+                tmInSt.focused.background = null;
+                tmInSt.hover.background = null;
+                tmInSt.active.background = null;
+                Color slotFill = darkMode ? new Color(1f, 1f, 1f, 0.06f) : new Color(1f, 1f, 1f, 0.78f);
+
+                Rect hBox = new Rect(gx, gy, 44f, 30f);
+                bool hFoc = (GUI.GetNameOfFocusedControl() == "dt_hour");
+                if (hFoc) ApStrokeBox(hBox, 9f, WxFloat, pillFocusBorder);
+                else ApFill(hBox, 9f, slotFill);
+                GUI.SetNextControlName("dt_hour");
+                string hRaw = GUI.TextField(hBox, dtDraftHStr ?? "", 2, tmInSt);
+                string hClean = DtDigitsOnly(hRaw, 2);
+                if (hClean != dtDraftHStr)
+                {
+                    dtDraftHStr = hClean;
+                    int hv;
+                    if (int.TryParse(hClean, out hv)) dtDraftH = Mathf.Clamp(hv, 0, 23);
+                }
+
+                GUI.Label(new Rect(gx + 46f, gy - 1f, 16f, 30f), ":", St(18, WxDim, TextAnchor.MiddleCenter, false));
+
+                Rect mBox = new Rect(gx + 64f, gy, 44f, 30f);
+                bool mFoc = (GUI.GetNameOfFocusedControl() == "dt_min");
+                if (mFoc) ApStrokeBox(mBox, 9f, WxFloat, pillFocusBorder);
+                else ApFill(mBox, 9f, slotFill);
+                GUI.SetNextControlName("dt_min");
+                string mRaw = GUI.TextField(mBox, dtDraftMStr ?? "", 2, tmInSt);
+                string mClean = DtDigitsOnly(mRaw, 2);
+                if (mClean != dtDraftMStr)
+                {
+                    dtDraftMStr = mClean;
+                    int mv;
+                    if (int.TryParse(mClean, out mv)) dtDraftM = Mathf.Clamp(mv, 0, 59);
+                }
+
+                iy += 56f;
+            }
+            else if (dtDraftMode == 3)
+            {
+                Rect barR = ApSnapRect(new Rect(ix, iy, iw, 44f));
+                ApFill(barR, 16f, subFill);
+
+                float sx = barR.x + 8f;
+                int[] presets = new int[] { 5, 15, 30 };
+                Color amberSoft = new Color(amber.r, amber.g, amber.b, darkMode ? 0.24f : 0.16f);
+                for (int pi = 0; pi < presets.Length; pi++)
+                {
+                    Rect pR = new Rect(sx, barR.y + 8f, 40f, 28f);
+                    bool hit = (dtDraftCountdownMin == presets[pi].ToString());
+                    ApFill(pR, 10f, hit ? amberSoft : WxFloat);
+                    GUI.Label(pR, presets[pi] + "分", St(11, hit ? amber : WxSub, TextAnchor.MiddleCenter, false));
+                    if (GUI.Button(pR, GUIContent.none, GUIStyle.none))
+                    {
+                        dtDraftCountdownMin = presets[pi].ToString();
+                        GUI.FocusControl(null);
+                    }
+                    sx = pR.xMax + 6f;
+                }
+
+                Rect unitR = new Rect(barR.xMax - 26f, barR.y + 8f, 18f, 28f);
+                GUI.Label(unitR, "分", St(11, WxSub, TextAnchor.MiddleCenter, false));
+
+                Rect numR = new Rect(unitR.x - 46f, barR.y + 8f, 44f, 28f);
+                bool cFoc = (GUI.GetNameOfFocusedControl() == "dt_mins");
+                if (cFoc) ApStrokeBox(numR, 9f, WxFloat, pillFocusBorder);
+                else ApFill(numR, 9f, WxFloat);
+                GUIStyle cntSt = St(14, WxInk, TextAnchor.MiddleCenter, false);
+                cntSt.normal.background = null;
+                cntSt.focused.background = null;
+                cntSt.hover.background = null;
+                cntSt.active.background = null;
+                GUI.SetNextControlName("dt_mins");
+                string cRaw = GUI.TextField(numR, dtDraftCountdownMin ?? "15", 3, cntSt);
+                dtDraftCountdownMin = DtDigitsOnly(cRaw, 3);
+
+                iy += 56f;
+            }
+            else
+            {
+                iy += 2f;
+            }
+
+            // 4) 底栏：左侧极简「取消」 + 右侧暖琥珀圆形 ✓ 提交钮
+            Rect cancelR = new Rect(ix, iy + 2f, 52f, 32f);
+            GUI.Label(cancelR, "取消", St(12, WxSub, TextAnchor.MiddleLeft, false));
+            if (GUI.Button(cancelR, GUIContent.none, GUIStyle.none))
+            {
+                dtSheetOpen = false;
+                GUI.FocusControl(null);
+                return;
+            }
+
             bool canSave = !string.IsNullOrEmpty((dtDraftTitle ?? "").Trim());
-            ApFill(saveR, 17f, new Color(amber.r, amber.g, amber.b, canSave ? 1f : 0.35f));
-            float slw = 56f;
-            float slx = Mathf.Round(saveR.x + (saveR.width - (14f + 5f + slw)) * 0.5f);
-            IcDraw(new Rect(slx, Mathf.Round(saveR.y + (saveR.height - 14f) * 0.5f), 14f, 14f), "check", Color.white);
-            GUI.Label(new Rect(slx + 19f, saveR.y, slw, saveR.height), "保存提醒", St(12, Color.white, TextAnchor.MiddleLeft, false));
-            if (GUI.Button(saveR, GUIContent.none, GUIStyle.none) && canSave)
+            Rect okR = ApSnapRect(new Rect(ix + iw - 36f, iy, 36f, 36f));
+            if (canSave)
+                ApFill(new Rect(okR.x, okR.y + 2f, okR.width, okR.height), 18f, new Color(amber.r, amber.g, amber.b, 0.28f));
+            ApFill(okR, 18f, new Color(amber.r, amber.g, amber.b, canSave ? 1f : 0.35f));
+            IcDraw(new Rect(okR.x + 10f, okR.y + 10f, 16f, 16f), "check", new Color(1f, 1f, 1f, canSave ? 1f : 0.78f));
+            if (GUI.Button(okR, GUIContent.none, GUIStyle.none) && canSave)
+            {
                 DtCommitSheet();
+                GUI.FocusControl(null);
+            }
         }
 
-        private bool DtStepBtn(Rect r, string sym)
+        private bool DtCircleStepBtn(Rect r, string sym)
         {
-            ApFill(r, 13f, darkMode ? new Color(1f, 1f, 1f, 0.10f) : new Color(0f, 0f, 0f, 0.06f));
-            GUI.Label(r, sym, St(14, WxInk, TextAnchor.MiddleCenter, false));
+            ApStrokeBox(r, r.width * 0.5f, WxFloat, darkMode ? new Color(1f, 1f, 1f, 0.08f) : WxLine);
+            GUI.Label(r, sym, St(15, WxSub, TextAnchor.MiddleCenter, false));
             return GUI.Button(r, GUIContent.none, GUIStyle.none);
         }
 

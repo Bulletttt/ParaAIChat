@@ -1489,6 +1489,12 @@ namespace ParaAIChat
 
             input = "";
             chatErr = "";
+            string cpSent = ChatPath(who0);
+            if (!string.IsNullOrEmpty(cpSent))
+            {
+                proLastGroupHandoff.Remove(cpSent);
+                proLastGroupHandoffCnt.Remove(cpSent);
+            }
             SaveChat();
             scrollBottom = true;
 
@@ -1536,6 +1542,29 @@ namespace ParaAIChat
             if (sending || chatWith == null || IsCharDead(chatWith)) return;
             if (chat.Count == 0) return;
             if (chat[chat.Count - 1].mine) { msgMenu = -1; return; }
+
+            // 如果末尾这几条是刚从「群聊转私聊」发来的，重 roll 时精准只删这几条并带上原群聊上下文重新生成！
+            string cp = ChatPath(chatWith);
+            string handoffTrigger;
+            if (!proBusy && !string.IsNullOrEmpty(cp)
+                && proLastGroupHandoff.TryGetValue(cp, out handoffTrigger)
+                && !string.IsNullOrEmpty(handoffTrigger))
+            {
+                int cnt;
+                if (!proLastGroupHandoffCnt.TryGetValue(cp, out cnt) || cnt <= 0) cnt = 2;
+                int rem = 0;
+                while (chat.Count > 0 && !chat[chat.Count - 1].mine && rem < cnt)
+                {
+                    chat.RemoveAt(chat.Count - 1);
+                    rem++;
+                }
+                msgMenu = -1;
+                chatErr = "";
+                SaveChat();
+                scrollBottom = true;
+                StartCoroutine(ProactiveSendCo(chatWith, handoffTrigger, true, true));
+                return;
+            }
 
             while (chat.Count > 0 && !chat[chat.Count - 1].mine)
                 chat.RemoveAt(chat.Count - 1);
@@ -1726,6 +1755,14 @@ namespace ParaAIChat
                 dbg.Append(turns[i].role).Append('(').Append(turns[i].text.Length).Append(") ");
             Logger.LogInfo("[PROMPT] system=" + sys.Length + " 条数=" + turns.Count + " | " + dbg);
 
+            // 发起请求前锁定当前扮演视角、私聊文件路径、镜像方向与记忆桶：
+            // 即使等 AI 思考回复期间玩家切换了绑定市民，回复仍精准落回原对话，绝不串进新市民的聊天和记忆！
+            string originSelfKey = HasBoundSelf ? (meBoundKey ?? "") : "";
+            string originChatPath = ChatPath(who);
+            string originNamePath = ChatNamePath(who);
+            bool originFlip = ChatIsMirrored(who);
+            string originMemScope = MemScopeKeyOf(who);
+
             string reply = null;
             string err = null;
             lastLlmThought = "";
@@ -1784,9 +1821,10 @@ namespace ParaAIChat
                     m.text = parts[i];
                 else
                     m.text = WxCleanEmoji(parts[i]);
-                // 用文件键比，别用对象引用：游戏刷新后同一个市民可能是新对象，
-                // 引用一不等就会把回复写进文件、内存里却看不到。
-                bool sameChat = chatWith != null && FileKeyOf(chatWith) == FileKeyOf(who);
+                // 比对发起时的扮演市民 + 当前聊天对象：中途切人绝不串台！
+                string curSelfKey = HasBoundSelf ? (meBoundKey ?? "") : "";
+                bool sameSelf = string.Equals(originSelfKey, curSelfKey, StringComparison.OrdinalIgnoreCase);
+                bool sameChat = sameSelf && chatWith != null && FileKeyOf(chatWith) == FileKeyOf(who);
                 if (sameChat)
                 {
                     chat.Add(m);
@@ -1799,25 +1837,41 @@ namespace ParaAIChat
                     // 已经离开聊天页（或手机收了）才需要提醒；正看着就不打红点
                     if (!(PhoneOpenNow && page == 2)) WxUnreadAdd(who);
                 }
+                else if (sameSelf)
+                {
+                    // 还在原市民视角、但切到别人聊天了：精准写回原文件并挂未读红点
+                    if (!string.IsNullOrEmpty(voiceAutoLine)) m.text = WxCleanEmoji(voiceAutoLine);
+                    AppendChatFileAt(originChatPath, originNamePath, originFlip, m);
+                    WxUnreadAdd(who);
+                }
                 else
                 {
-                    // 等回复的时候她切到别人了：这条要落到当初那个人的文件里，
-                    // 不能追加到当前这页，否则会写进另一个角色的记录。
+                    // 等回复期间切换了扮演市民：精准写回原发起市民的私聊文件，绝不污染当前市民的会话与红点
                     if (!string.IsNullOrEmpty(voiceAutoLine)) m.text = WxCleanEmoji(voiceAutoLine);
-                    AppendChatFile(who, m);
-                    WxUnreadAdd(who);
+                    AppendChatFileAt(originChatPath, originNamePath, originFlip, m);
+                    // 若刚好切到了对方本人且正看着与原发起人的镜像私聊，实时刷新即可看到消息落地
+                    if (chatWith != null && string.Equals(ChatPath(chatWith), originChatPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        LoadChat(chatWith);
+                        scrollBottom = true;
+                    }
+                    wxConvNext = 0f;
                 }
             }
 
             sending = false;
             pendingFor = null;
-            try { AutoSettleMyRedPackets(who, reply); } catch { }
+            string endSelfKey = HasBoundSelf ? (meBoundKey ?? "") : "";
+            if (string.Equals(originSelfKey, endSelfKey, StringComparison.OrdinalIgnoreCase))
+            {
+                try { AutoSettleMyRedPackets(who, reply); } catch { }
+            }
             Logger.LogInfo("[CHAT] posted · " + parts.Count + " bubbles · page=" + page);
 
-            // 回复已经全部落下来了，再让它在后台把这一轮记下来（不阻塞界面）
+            // 回复已经全部落下来了，再让它在后台把这一轮记下来（使用发起时锁定的记忆桶，绝不写串）
             if (MemOn)
             {
-                try { StartCoroutine(MemAbsorb(who, MemScopeKeyOf(who), topic, reply)); }
+                try { StartCoroutine(MemAbsorb(who, originMemScope, topic, reply)); }
                 catch (Exception e) { Logger.LogWarning("[MEM] absorb start: " + e.Message); }
             }
         }
@@ -2353,6 +2407,24 @@ namespace ParaAIChat
                         if (vExp) voiceExpandedIdx.Remove(i);
                         else voiceExpandedIdx.Add(i);
                     }
+                    if (vf == "__ERR__" && !string.IsNullOrEmpty(vtr) && VoiceReady())
+                    {
+                        AssetCharacter vActor = chat[i].mine ? GetBoundSelfChar() : chatWith;
+                        if (vActor != null)
+                        {
+                            float retryX = chat[i].mine ? (trPill.x - 24f) : (trPill.xMax + 4f);
+                            Rect retryBtn = new Rect(retryX, trPill.y - 3f, 22f, 22f);
+                            bool rHov = retryBtn.Contains(Event.current.mousePosition);
+                            if (rHov) ApFill(retryBtn, 11f, darkMode ? new Color(1f, 1f, 1f, 0.10f) : new Color(0f, 0f, 0f, 0.06f));
+                            IcDraw(new Rect(retryBtn.x + 5f, retryBtn.y + 5f, 12f, 12f), "refresh-cw", rHov ? WxInk : WxSub);
+                            if (GUI.Button(retryBtn, GUIContent.none, GUIStyle.none))
+                            {
+                                chat[i].text = EncodeVoiceMsg("__GEN__", 0, vtr);
+                                SaveChat();
+                                VoiceTriggerForMsg(vActor, chat[i], vtr);
+                            }
+                        }
+                    }
                     y += 20f;
                     if (vExp && !string.IsNullOrEmpty(vtr))
                     {
@@ -2542,7 +2614,7 @@ namespace ParaAIChat
         {
             if (w < 10) w = 10;
             if (h < 10) h = 10;
-            string k = "s" + uiSkin + (darkMode ? "d" : "l") + (mine ? "a" : "b") + w + "x" + h;
+            string k = "s" + uiSkin + (darkMode ? "d" : "l") + "v" + customThemeVer + (mine ? "a" : "b") + w + "x" + h;
             Texture2D t;
             if (bubbleCache.TryGetValue(k, out t) && t != null) return t;
             if (uiSkin == 0)
@@ -2552,9 +2624,14 @@ namespace ParaAIChat
             }
             else if (uiSkin == 5)
             {
-                // 夜之城 2077：45° 斜切角气泡（我方暗红底+绯红霓虹边，对方深青灰底+赛博青边）
+                // 赛博朋克：45° 斜切角气泡（启用自定义调色盘时联动自定义配色）
                 Color fill, edge;
-                if (darkMode)
+                if (CustomAccentOn)
+                {
+                    fill = mine ? Color.Lerp(WxBg, WxAcc, darkMode ? 0.28f : 0.92f) : WxCard;
+                    edge = mine ? WxAcc : WxLine;
+                }
+                else if (darkMode)
                 {
                     fill = mine ? C(0.220f, 0.065f, 0.110f) : C(0.075f, 0.098f, 0.135f);
                     edge = mine ? C(1.000f, 0.200f, 0.294f) : C(0.000f, 0.800f, 0.900f);

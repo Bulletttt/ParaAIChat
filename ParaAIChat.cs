@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace ParaAIChat
 {
-    [BepInPlugin("paralives.aichat", "Paralives AI Chat", "0.7.2")]
+    [BepInPlugin("paralives.aichat", "Paralives AI Chat", "0.7.3")]
     public partial class AiChatPlugin : BaseUnityPlugin
     {
         // 供 Harmony 补丁读取
@@ -255,7 +255,7 @@ namespace ParaAIChat
             {
                 Logger.LogWarning("[AICHAT] input patch failed: " + e.Message);
             }
-            Logger.LogInfo("[AICHAT] v0.7.0 ready — hotkey " + HotkeyLabel());
+            Logger.LogInfo("[AICHAT] v0.7.3 ready — hotkey " + HotkeyLabel());
                 NcmSelfTest();
         }
 
@@ -486,20 +486,22 @@ namespace ParaAIChat
         // 直边到角部的曲率不再突变。所有圆角贴图都走这里，一处改全局受益。
         private float SqCornerAlpha(float x, float y, float w, float h, float r)
         {
-            float cx = Mathf.Clamp(x, r, w - 1f - r);
-            float cy = Mathf.Clamp(y, r, h - 1f - r);
-            float dx = Mathf.Abs(x - cx), dy = Mathf.Abs(y - cy);
+            float cr = Mathf.Min(r, Mathf.Min(w, h) * 0.5f);
+            float px = x + 0.5f, py = y + 0.5f;
+            float cx = Mathf.Clamp(px, cr, w - cr);
+            float cy = Mathf.Clamp(py, cr, h - cr);
+            float dx = Mathf.Abs(px - cx), dy = Mathf.Abs(py - cy);
             float d;
             // 正圆 / 胶囊（半径已到短边一半）必须保持真圆弧，
             // 否则头像、黑胶中心封面、搜索框两端都会被拉成圆角方块。
-            if (r >= Mathf.Min(w, h) * 0.5f - 1.5f)
+            if (cr >= Mathf.Min(w, h) * 0.5f - 1.5f)
                 d = Mathf.Sqrt(dx * dx + dy * dy);
             else
             {
                 float d4 = dx * dx * dx * dx + dy * dy * dy * dy;
                 d = Mathf.Sqrt(Mathf.Sqrt(d4));
             }
-            return Mathf.Clamp01(r - d + 0.5f);
+            return Mathf.Clamp01(cr - d + 0.5f);
         }
 
         // 45° 斜切角战术贴图（2077 游戏内 HUD 风格：右上角与左下角 45° 切角 + 1px 霓虹描边）
@@ -665,46 +667,61 @@ namespace ParaAIChat
         private Texture2D AsymBubbleTex(int w, int h, int rBig, int rSmall, bool tailRight,
             Color fill, Color border, bool hasBorder)
         {
-            Texture2D t = new Texture2D(w, h, TextureFormat.ARGB32, false);
+            // 2× 超采样精确 SDF 烘焙 + 四周 1px(超采样) 内缩，确保直边与圆角共享完全一致的抗锯齿与描边厚度
+            const int SS = 2;
+            int sw = Mathf.Max(6, w * SS);
+            int sh = Mathf.Max(6, h * SS);
+            Texture2D t = new Texture2D(sw, sh, TextureFormat.ARGB32, false);
             t.wrapMode = TextureWrapMode.Clamp;
             t.filterMode = FilterMode.Bilinear;
-            Color32[] px = new Color32[w * h];
-            float maxR = Mathf.Min(w, h) * 0.5f;
-            float rb = Mathf.Min(rBig, maxR);
-            float rs = Mathf.Min(rSmall, maxR);
-            for (int y = 0; y < h; y++)
+            Color32[] px = new Color32[sw * sh];
+            float pad = 1.0f;
+            float lw = Mathf.Max(2f, sw - 2f * pad);
+            float lh = Mathf.Max(2f, sh - 2f * pad);
+            float maxR = Mathf.Min(lw, lh) * 0.5f;
+            float rb = Mathf.Min(rBig * SS, maxR);
+            float rs = Mathf.Min(rSmall * SS, maxR);
+            float bw = 1.8f; // 2× 空间 1.8px ≈ 0.9dp，直边与圆角 100% 等厚
+            float bOutA = border.a + fill.a * (1f - border.a);
+            Color bCol = (bOutA > 0.001f)
+                ? new Color(
+                    (border.r * border.a + fill.r * fill.a * (1f - border.a)) / bOutA,
+                    (border.g * border.a + fill.g * fill.a * (1f - border.a)) / bOutA,
+                    (border.b * border.a + fill.b * fill.a * (1f - border.a)) / bOutA,
+                    bOutA)
+                : Color.clear;
+            float halfW = lw * 0.5f;
+            float halfH = lh * 0.5f;
+            for (int y = 0; y < sh; y++)
             {
-                bool isBottom = (y < h * 0.5f);
-                for (int x = 0; x < w; x++)
+                float ly = (y + 0.5f) - pad;
+                bool isBottom = (ly < halfH);
+                int row = y * sw;
+                for (int x = 0; x < sw; x++)
                 {
-                    bool isRight = (x >= w * 0.5f);
+                    float lx = (x + 0.5f) - pad;
+                    bool isRight = (lx >= halfW);
                     float cr = (isBottom && (isRight == tailRight)) ? rs : rb;
-                    float dx = 0f, dy = 0f;
-                    if (x < cr) dx = cr - (x + 0.5f);
-                    else if (x > w - cr) dx = (x + 0.5f) - (w - cr);
-                    if (y < cr) dy = cr - (y + 0.5f);
-                    else if (y > h - cr) dy = (y + 0.5f) - (h - cr);
-                    float dist = 0f;
-                    if (dx > 0f && dy > 0f) dist = Mathf.Sqrt(dx * dx + dy * dy) - cr;
-                    else
-                    {
-                        float edgeDist = Mathf.Min(Mathf.Min(x + 0.5f, w - (x + 0.5f)),
-                                                   Mathf.Min(y + 0.5f, h - (y + 0.5f)));
-                        dist = -edgeDist;
-                    }
+                    float bx = Mathf.Max(0f, halfW - cr);
+                    float by = Mathf.Max(0f, halfH - cr);
+                    float qx = Mathf.Abs(lx - halfW) - bx;
+                    float qy = Mathf.Abs(ly - halfH) - by;
+                    float ox = Mathf.Max(qx, 0f);
+                    float oy = Mathf.Max(qy, 0f);
+                    float dist = Mathf.Sqrt(ox * ox + oy * oy) + Mathf.Min(Mathf.Max(qx, qy), 0f) - cr;
                     float outerA = Mathf.Clamp01(0.5f - dist);
                     if (outerA <= 0.001f)
                     {
-                        px[y * w + x] = new Color32(0, 0, 0, 0);
+                        px[row + x] = new Color32(0, 0, 0, 0);
                         continue;
                     }
                     Color col = fill;
                     if (hasBorder)
                     {
-                        float innerA = Mathf.Clamp01(-0.85f - dist);
-                        col = Color.Lerp(border, fill, innerA);
+                        float innerA = Mathf.Clamp01((-bw + 0.5f) - dist);
+                        col = Color.Lerp(bCol, fill, innerA);
                     }
-                    px[y * w + x] = new Color(col.r, col.g, col.b, col.a * outerA);
+                    px[row + x] = new Color(col.r, col.g, col.b, col.a * outerA);
                 }
             }
             t.SetPixels32(px);
@@ -1359,9 +1376,15 @@ namespace ParaAIChat
                 GUI.DrawTexture(new Rect(PanelRect.x - SHADOW_PAD, PanelRect.y - SHADOW_PAD + 2f,
                     PW + SHADOW_PAD * 2f, H + SHADOW_PAD * 2f), tShadow);
                 // 3px 真机微边框
-                if (tBezel != null)
+                Color customBez, customBg;
+                if (TryGetCustomSlotColor(5, out customBez))
+                    ApFill(new Rect(PanelRect.x - 3f, PanelRect.y - 3f, PW + 6f, H + 6f), 29f, customBez);
+                else if (tBezel != null)
                     GUI.DrawTexture(new Rect(PanelRect.x - 3f, PanelRect.y - 3f, PW + 6f, H + 6f), tBezel);
-                GUI.DrawTexture(PanelRect, tPanel);
+                if (TryGetCustomSlotColor(1, out customBg))
+                    ApFill(PanelRect, 26f, customBg);
+                else
+                    GUI.DrawTexture(PanelRect, tPanel);
                 DrawPhoneBackground(PanelRect);   // 放了 bg.png 才画，没放就是原来的纯色
             }
             // 状态栏（灵动岛 / 时间 / 信号）统一由 DrawChrome 在页面之后画一次。
@@ -1863,19 +1886,15 @@ namespace ParaAIChat
                     Color cBg = new Color(0.04f, 0.055f, 0.09f, 0.82f);
                     Color cCyan = new Color(0.000f, 0.941f, 1.000f, 0.72f);
                     Color cAcc = new Color(WxAcc.r, WxAcc.g, WxAcc.b, 0.75f);
-                    ApFill(new Rect(leftPill.x - 1f, leftPill.y - 1f, leftPill.width + 2f, leftPill.height + 2f), (pillH + 2f) * 0.5f, cCyan);
-                    ApFill(leftPill, pillH * 0.5f, cBg);
-                    ApFill(new Rect(rightPill.x - 1f, rightPill.y - 1f, rightPill.width + 2f, rightPill.height + 2f), (pillH + 2f) * 0.5f, cAcc);
-                    ApFill(rightPill, pillH * 0.5f, cBg);
+                    ApStrokeBox(leftPill, pillH * 0.5f, cBg, cCyan);
+                    ApStrokeBox(rightPill, pillH * 0.5f, cBg, cAcc);
                 }
                 else
                 {
                     Color gBg = onDark ? new Color(1f, 1f, 1f, 0.14f) : new Color(1f, 1f, 1f, 0.78f);
                     Color gBd = onDark ? new Color(1f, 1f, 1f, 0.22f) : new Color(0f, 0f, 0f, 0.08f);
-                    ApFill(new Rect(leftPill.x - 1f, leftPill.y - 1f, leftPill.width + 2f, leftPill.height + 2f), (pillH + 2f) * 0.5f, gBd);
-                    ApFill(leftPill, pillH * 0.5f, gBg);
-                    ApFill(new Rect(rightPill.x - 1f, rightPill.y - 1f, rightPill.width + 2f, rightPill.height + 2f), (pillH + 2f) * 0.5f, gBd);
-                    ApFill(rightPill, pillH * 0.5f, gBg);
+                    ApStrokeBox(leftPill, pillH * 0.5f, gBg, gBd);
+                    ApStrokeBox(rightPill, pillH * 0.5f, gBg, gBd);
                 }
             }
 
@@ -1910,8 +1929,7 @@ namespace ParaAIChat
                 Color islandEdge = cyber
                     ? new Color(WxAcc.r, WxAcc.g, WxAcc.b, onDark ? 0.78f : 0.58f)
                     : (onDark ? new Color(1f, 1f, 1f, 0.13f) : new Color(0f, 0f, 0f, 0.08f));
-                ApFill(new Rect(islandR.x - 1f, islandR.y - 1f, islandW + 2f, islandH + 2f), (islandH + 2f) * 0.5f, islandEdge);
-                ApFill(islandR, islandH * 0.5f, cyber ? C(0.031f, 0.020f, 0.038f) : C(0.031f, 0.035f, 0.047f));
+                ApStrokeBox(islandR, islandH * 0.5f, cyber ? C(0.031f, 0.020f, 0.038f) : C(0.031f, 0.035f, 0.047f), islandEdge);
 
                 if (liveMusic)
                 {
@@ -2337,8 +2355,7 @@ namespace ParaAIChat
             string shortAct = act.Length > 8 ? act.Substring(0, 8) + "…" : act;
             float badgeW = Mathf.Clamp(shortAct.Length * 11f + 26f, 68f, 128f);
             Rect badgeR = new Rect(px + pw - badgeW, top - 2f, badgeW, 24f);
-            ApFill(new Rect(badgeR.x - 1f, badgeR.y - 1f, badgeR.width + 2f, badgeR.height + 2f), 13f, WxLine);
-            ApFill(badgeR, 12f, WxFloat);
+            ApStrokeBox(badgeR, 12f, WxFloat, WxLine);
             Color dotCol = IsCharDead(selected) ? new Color(0.62f, 0.63f, 0.65f, 1f) : new Color(0.18f, 0.78f, 0.52f, 1f);
             ApFill(new Rect(badgeR.x + 9f, badgeR.y + 9f, 6f, 6f), 3f, dotCol);
             GUI.Label(new Rect(badgeR.x + 18f, badgeR.y, badgeR.width - 22f, badgeR.height), shortAct, apSub);
@@ -2349,8 +2366,7 @@ namespace ParaAIChat
             // 用实色混出 Hero 底色，传给 WxAvatarCircle 遮罩，避免四角底色与半透明叠层不一致露出方框
             Color heroBg = Color.Lerp(WxFloat, WxAcc, darkMode ? 0.14f : 0.08f);
             heroBg.a = 1f;
-            ApFill(new Rect(px - 1f, y - 1f, pw + 2f, heroH + 2f), 19f, WxLine);
-            ApFill(new Rect(px, y, pw, heroH), 18f, heroBg);
+            ApStrokeBox(new Rect(px, y, pw, heroH), 18f, heroBg, WxLine);
 
             float avSize = 72f;
             Rect avR = new Rect(PanelRect.x + (PW - avSize) * 0.5f, y + 16f, avSize, avSize);

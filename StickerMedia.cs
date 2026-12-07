@@ -709,14 +709,13 @@ namespace ParaAIChat
             string fn;
             if (!TryParseChatImage(m.text, out fn)) return;
             Texture2D t = GetChatImgTex(fn);
-            ApFill(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), 11f, WxLine);
+            ApStrokeBox(r, 10f, WxFloat, WxLine);
             if (t != null)
             {
-                GUI.DrawTexture(r, t, ScaleMode.ScaleAndCrop, true);
+                GUI.DrawTexture(new Rect(r.x + 1f, r.y + 1f, r.width - 2f, r.height - 2f), t, ScaleMode.ScaleAndCrop, true);
             }
             else
             {
-                ApFill(r, 10f, WxFloat);
                 GUI.Label(r, "图片已失效", St(11, WxSub, TextAnchor.MiddleCenter, false));
             }
         }

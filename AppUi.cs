@@ -242,7 +242,8 @@ namespace ParaAIChat
 
         private void ApBg()
         {
-            if (IsTabletView())
+            Color customBg;
+            if (IsTabletView() || TryGetCustomSlotColor(1, out customBg))
             {
                 ApFill(PanelRect, 26f, WxBg);
                 return;
@@ -270,36 +271,186 @@ namespace ParaAIChat
             string key = Mathf.RoundToInt(w) + "x" + Mathf.RoundToInt(h) + "r" + Mathf.RoundToInt(r);
             Texture2D t;
             if (apRoundCache.TryGetValue(key, out t) && t != null) return t;
-            t = RoundTex(Mathf.Max(2, Mathf.RoundToInt(w * s)),
-                         Mathf.Max(2, Mathf.RoundToInt(h * s)),
-                         Mathf.Max(1, Mathf.RoundToInt(r * s)), Color.white);
+            // 2× 超采样抗锯齿（限制长边上限 1024px 并等比缩放半径，防止大屏遮罩/面板圆角被压扁越界）
+            float ss = (w * s <= 420f && h * s <= 420f) ? 2f : 1.5f;
+            float maxSide = Mathf.Max(1f, Mathf.Max(w, h));
+            float eff = Mathf.Min(s * ss, 1024f / maxSide);
+            int rw = Mathf.Clamp(Mathf.RoundToInt(w * eff), 4, 1024);
+            int rh = Mathf.Clamp(Mathf.RoundToInt(h * eff), 4, 1024);
+            int rr = Mathf.Max(1, Mathf.RoundToInt(r * eff));
+            t = RoundTex(rw, rh, rr, Color.white);
             apRoundCache[key] = t;
             return t;
         }
 
+        // 统一像素对齐 + 等分网格工具：杜绝小数坐标导致的多 1px / 裁边 / 粗细不一
+        private Rect ApSnapRect(Rect r)
+        {
+            return new Rect(Mathf.Round(r.x), Mathf.Round(r.y), Mathf.Round(r.width), Mathf.Round(r.height));
+        }
+
+        private Rect ApGridCell(float x0, float y0, float totalW, int cols, int col, float gap, float h)
+        {
+            float xStart = Mathf.Round(x0);
+            float xEnd = Mathf.Round(x0 + totalW);
+            float g = Mathf.Round(gap);
+            float avail = Mathf.Max(cols, xEnd - xStart - g * (cols - 1));
+            float baseW = Mathf.Floor(avail / cols);
+            float rem = avail - baseW * cols;
+            float cx = xStart;
+            for (int i = 0; i < col; i++) cx += baseW + (i < rem ? 1f : 0f) + g;
+            float cwCell = baseW + (col < rem ? 1f : 0f);
+            return new Rect(cx, Mathf.Round(y0), cwCell, Mathf.Round(h));
+        }
+
         private void ApFill(Rect r, float radius, Color c)
         {
-            Texture2D t = ApRound(r.width, r.height, radius);
+            Rect sr = ApSnapRect(r);
+            Texture2D t = ApRound(sr.width, sr.height, radius);
             if (t == null) return;
             Color o = GUI.color;
             GUI.color = new Color(c.r * o.r, c.g * o.g, c.b * o.b, c.a * o.a);
-            GUI.DrawTexture(r, t);
+            GUI.DrawTexture(sr, t);
+            GUI.color = o;
+        }
+
+        // 单张 2× 超采样内描边圆角盒：四边与四角严格等厚，永不向 -1px 溢出被 ScrollView 裁切；
+        // 内部矩形直接平铺跳过 SDF，拖动调色盘实时重绘也丝滑无卡顿。
+        private readonly Dictionary<string, Texture2D> apFieldCache = new Dictionary<string, Texture2D>();
+        private float apFieldScale = -1f;
+        private int apFieldThemeVer = -1;
+        private bool apFieldDark = false;
+        private int apFieldSkin = -1;
+
+        private void ClearApFieldCache()
+        {
+            foreach (var kv in apFieldCache) if (kv.Value != null) Destroy(kv.Value);
+            apFieldCache.Clear();
+        }
+
+        private Texture2D FastBorderRoundTex(int w, int h, int radius, Color fill, Color border)
+        {
+            const int SS = 2;
+            int sw = Mathf.Max(6, w * SS);
+            int sh = Mathf.Max(6, h * SS);
+            Texture2D t = new Texture2D(sw, sh, TextureFormat.ARGB32, false);
+            t.wrapMode = TextureWrapMode.Clamp;
+            t.filterMode = FilterMode.Bilinear;
+            Color32[] px = new Color32[sw * sh];
+            float pad = 1.0f;
+            float lw = Mathf.Max(2f, sw - 2f * pad);
+            float lh = Mathf.Max(2f, sh - 2f * pad);
+            float halfW = lw * 0.5f;
+            float halfH = lh * 0.5f;
+            float cr = Mathf.Min(radius * SS, Mathf.Min(lw, lh) * 0.5f);
+            float bx = Mathf.Max(0f, halfW - cr);
+            float by = Mathf.Max(0f, halfH - cr);
+            float bw = 1.8f; // 2× 空间 1.8px ≈ 0.9dp，直边与圆角 100% 严格等厚
+            int cInt = Mathf.Min(sw / 2, Mathf.CeilToInt(cr + pad) + 2);
+            int band = 5;
+            Color32 fill32 = fill;
+            float bOutA = border.a + fill.a * (1f - border.a);
+            Color bCol = (bOutA > 0.001f)
+                ? new Color(
+                    (border.r * border.a + fill.r * fill.a * (1f - border.a)) / bOutA,
+                    (border.g * border.a + fill.g * fill.a * (1f - border.a)) / bOutA,
+                    (border.b * border.a + fill.b * fill.a * (1f - border.a)) / bOutA,
+                    bOutA)
+                : Color.clear;
+
+            for (int y = 0; y < sh; y++)
+            {
+                int row = y * sw;
+                bool inYMid = (y >= band && y < sh - band);
+                bool inCornerY = (y < cInt || y >= sh - cInt);
+                int xL = inYMid ? (inCornerY ? cInt : band) : sw;
+                int xR = inYMid ? (sw - xL) : 0;
+
+                if (inYMid && xR > xL)
+                {
+                    for (int x = xL; x < xR; x++) px[row + x] = fill32;
+                }
+
+                float ly = (y + 0.5f) - pad;
+                float qy = Mathf.Abs(ly - halfH) - by;
+                float oy = Mathf.Max(qy, 0f);
+                for (int x = 0; x < sw; x++)
+                {
+                    if (inYMid && x >= xL && x < xR) { x = xR - 1; continue; }
+                    float lx = (x + 0.5f) - pad;
+                    float qx = Mathf.Abs(lx - halfW) - bx;
+                    float ox = Mathf.Max(qx, 0f);
+                    float dist = Mathf.Sqrt(ox * ox + oy * oy) + Mathf.Min(Mathf.Max(qx, qy), 0f) - cr;
+                    float outerA = Mathf.Clamp01(0.5f - dist);
+                    if (outerA <= 0.001f)
+                    {
+                        px[row + x] = new Color32(0, 0, 0, 0);
+                        continue;
+                    }
+                    float innerA = Mathf.Clamp01((-bw + 0.5f) - dist);
+                    Color col = Color.Lerp(bCol, fill, innerA);
+                    px[row + x] = new Color(col.r, col.g, col.b, col.a * outerA);
+                }
+            }
+            t.SetPixels32(px);
+            t.Apply(false, false);
+            return t;
+        }
+
+        private void ApStrokeBox(Rect r, float radius, Color fill, Color border)
+        {
+            Rect sr = ApSnapRect(r);
+            float s = Mathf.Max(0.6f, sc);
+            if (Mathf.Abs(apFieldScale - s) > 0.01f
+                || apFieldThemeVer != customThemeVer
+                || apFieldDark != darkMode
+                || apFieldSkin != uiSkin
+                || apFieldCache.Count > 120)
+            {
+                ClearApFieldCache();
+                apFieldScale = s;
+                apFieldThemeVer = customThemeVer;
+                apFieldDark = darkMode;
+                apFieldSkin = uiSkin;
+            }
+            int pw = Mathf.Max(4, Mathf.RoundToInt(sr.width * s));
+            int ph = Mathf.Max(4, Mathf.RoundToInt(sr.height * s));
+            int pr = Mathf.Max(1, Mathf.RoundToInt(radius * s));
+            Color32 f32 = fill;
+            Color32 b32 = border;
+            int fKey = (f32.r << 24) | (f32.g << 16) | (f32.b << 8) | f32.a;
+            int bKey = (b32.r << 24) | (b32.g << 16) | (b32.b << 8) | b32.a;
+            string key = "sb" + pw + "x" + ph + "r" + pr + "_" + fKey + "_" + bKey;
+            Texture2D t;
+            if (!apFieldCache.TryGetValue(key, out t) || t == null)
+            {
+                t = FastBorderRoundTex(pw, ph, pr, fill, border);
+                apFieldCache[key] = t;
+            }
+            Color o = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, o.a);
+            GUI.DrawTexture(sr, t);
             GUI.color = o;
         }
 
         private void ApCard(Rect r)
         {
+            Rect sr = ApSnapRect(r);
             if (uiSkin == 5)
             {
                 // 夜之城 2077：45° 斜切角战术卡片 + 1px 霓虹绯红描边
                 float s = Mathf.Max(0.6f, sc);
-                if (Mathf.Abs(apFieldScale - s) > 0.01f)
+                if (Mathf.Abs(apFieldScale - s) > 0.01f
+                    || apFieldThemeVer != customThemeVer
+                    || apFieldDark != darkMode
+                    || apFieldSkin != uiSkin)
                 {
-                    foreach (var kv in apFieldCache) if (kv.Value != null) Destroy(kv.Value);
-                    apFieldCache.Clear(); apFieldScale = s;
+                    ClearApFieldCache();
+                    apFieldScale = s; apFieldThemeVer = customThemeVer;
+                    apFieldDark = darkMode; apFieldSkin = uiSkin;
                 }
-                int pw = Mathf.Max(4, Mathf.RoundToInt(r.width * s));
-                int ph = Mathf.Max(4, Mathf.RoundToInt(r.height * s));
+                int pw = Mathf.Max(4, Mathf.RoundToInt(sr.width * s));
+                int ph = Mathf.Max(4, Mathf.RoundToInt(sr.height * s));
                 int cut = Mathf.Max(4, Mathf.RoundToInt(10f * s));
                 string key = "ch" + pw + "x" + ph + "c" + cut + (darkMode ? "d" : "l");
                 Texture2D t;
@@ -310,44 +461,17 @@ namespace ParaAIChat
                 }
                 Color o = GUI.color;
                 GUI.color = new Color(1f, 1f, 1f, o.a);
-                GUI.DrawTexture(r, t);
+                GUI.DrawTexture(sr, t);
                 GUI.color = o;
                 return;
             }
-            // 浅色主题下卡片是白的、页面也是浅的，不描边就完全看不出卡片在哪。
-            // 外圈 1px、深一个色号的线，两种主题下轮廓都清楚。
-            ApFill(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), 15f, WxLine);
-            ApFill(r, 14f, WxFloat);
+            // 统一单张 2× SDF 内描边卡片：四边严格等厚、圆角顺滑、ScrollView 边缘绝不被裁切
+            ApStrokeBox(sr, 14f, WxFloat, WxLine);
         }
-
-        // 输入框 / 下拉的统一表面：单张精确 SDF 描边贴图，四边等厚、任意缩放绝不偏歪
-        private readonly Dictionary<string, Texture2D> apFieldCache = new Dictionary<string, Texture2D>();
-        private float apFieldScale = -1f;
 
         private void ApField(Rect r, float radius, bool focus)
         {
-            float s = Mathf.Max(0.6f, sc);
-            if (Mathf.Abs(apFieldScale - s) > 0.01f)
-            {
-                foreach (var kv in apFieldCache) if (kv.Value != null) Destroy(kv.Value);
-                apFieldCache.Clear(); apFieldScale = s;
-            }
-            Color edge = focus ? WxAcc : WxLine;
-            Color fill = WxInput;
-            int pw = Mathf.Max(4, Mathf.RoundToInt(r.width * s));
-            int ph = Mathf.Max(4, Mathf.RoundToInt(r.height * s));
-            int pr = Mathf.Max(1, Mathf.RoundToInt(radius * s));
-            string key = pw + "x" + ph + "r" + pr + (focus ? "f" : "n") + (darkMode ? "d" : "l") + "s" + uiSkin;
-            Texture2D t;
-            if (!apFieldCache.TryGetValue(key, out t) || t == null)
-            {
-                t = AsymBubbleTex(pw, ph, pr, pr, true, fill, edge, true);
-                apFieldCache[key] = t;
-            }
-            Color o = GUI.color;
-            GUI.color = new Color(1f, 1f, 1f, o.a);
-            GUI.DrawTexture(r, t);
-            GUI.color = o;
+            ApStrokeBox(r, radius, WxInput, focus ? WxAcc : WxLine);
         }
 
         // 空输入框里的示例文字：画在底色之后、TextField 之前，一打字就让位
@@ -482,7 +606,8 @@ namespace ParaAIChat
         private void ApLine(float x, float y, float w)
         {
             GUI.color = WxLine;
-            GUI.DrawTexture(new Rect(x, y, w, 0.7f), Texture2D.whiteTexture);
+            float pxH = 1f / Mathf.Max(1f, sc);
+            GUI.DrawTexture(new Rect(Mathf.Round(x), Mathf.Round(y), Mathf.Round(w), pxH), Texture2D.whiteTexture);
             GUI.color = Color.white;
         }
 
@@ -517,25 +642,21 @@ namespace ParaAIChat
 
         private void ApButton(Rect r, string text, Action act, bool primary)
         {
-            // 次要按钮的底色在浅色主题下就是白色，和页面几乎一样 —— 不描边会"消失"，
-            // 旁边的主按钮孤零零一个，看着像错位。描一圈 1px 就稳了。
-            if (!primary) ApFill(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), 11f, WxLine);
-            ApFill(r, 10f, primary ? WxAcc : WxFloat);
-            GUI.Label(r, text, primary ? apSegOn : apBtnInk);
-            if (GUI.Button(r, GUIContent.none, GUIStyle.none) && act != null) act();
+            Rect sr = ApSnapRect(r);
+            if (primary) ApFill(sr, 10f, WxAcc);
+            else ApStrokeBox(sr, 10f, WxFloat, WxLine);
+            GUI.Label(sr, text, primary ? apSegOn : apBtnInk);
+            if (GUI.Button(sr, GUIContent.none, GUIStyle.none) && act != null) act();
         }
 
         private void ApSeg(Rect r, string[] opts, int sel, Action<int> onPick)
         {
-            // 先铺一整条浅色底，再把选中的那块盖上去。
-            // 以前未选中那块用卡片色填充，在白色卡片上等于隐形，
-            // 只剩右边一块蓝色浮着 —— 看着就像"开关歪了"。
-            ApFill(r, 8f, darkMode ? new Color(0.22f, 0.235f, 0.27f, 1f)
-                                   : new Color(0.918f, 0.925f, 0.937f, 1f));
-            float w = (r.width - (opts.Length - 1) * 4f) / opts.Length;
+            Rect sr = ApSnapRect(r);
+            ApFill(sr, 8f, darkMode ? new Color(0.22f, 0.235f, 0.27f, 1f)
+                                    : new Color(0.918f, 0.925f, 0.937f, 1f));
             for (int i = 0; i < opts.Length; i++)
             {
-                Rect b = new Rect(r.x + i * (w + 4f), r.y, w, r.height);
+                Rect b = ApGridCell(sr.x, sr.y, sr.width, opts.Length, i, 2f, sr.height);
                 if (i == sel) ApFill(b, 8f, WxAcc);
                 GUI.Label(b, opts[i], i == sel ? apSegOn : apSegOff);
                 if (i != sel && GUI.Button(b, GUIContent.none, GUIStyle.none) && onPick != null) onPick(i);
@@ -586,7 +707,7 @@ namespace ParaAIChat
             t.filterMode = FilterMode.Bilinear;
             Color32[] px = new Color32[N * N];
             float half = (N - 1) * 0.5f; // 23.5（与轨道左右半圆圆心完全一致！）
-            float rad = half - 6.0f;     // 17.5（相对轨道 22.0 留出严格均匀的 4.5px / 2.25dp 边距）
+            float rad = half - 6.8f;     // 16.7（留出均匀饱满边距，任意缩放视觉绝对居中）
             for (int y = 0; y < N; y++)
             {
                 float dy = y - half;
@@ -628,8 +749,8 @@ namespace ParaAIChat
             GUI.color = new Color(trackCol.r, trackCol.g, trackCol.b, trackCol.a * old.a);
             GUI.DrawTexture(tr, GetApTrackTex());
 
-            // 滑块 Rect 与轨道等高（24×24），左右端点精准落在 tr.x 和 tr.xMax - sh，圆心与轨道半圆 100% 重合
-            float kx = Mathf.Lerp(tr.x, tr.xMax - sh, t);
+            // 滑块左右各内收 0.5dp，视觉圆心与轨道两端半圆 100% 居中对齐
+            float kx = Mathf.Lerp(tr.x + 0.5f, tr.xMax - sh - 0.5f, t);
             GUI.color = new Color(1f, 1f, 1f, old.a);
             GUI.DrawTexture(new Rect(kx, tr.y, sh, sh), GetApKnobTex());
             GUI.color = old;
@@ -851,57 +972,435 @@ namespace ParaAIChat
             if (GUI.Button(r, GUIContent.none, GUIStyle.none) && onClick != null) onClick();
         }
 
+        // ---------- 外观个性配置：自动抓取游戏原生头像 + 6 部件自定义 HSV 调色盘 ----------
+        // 部件槽位：0=主题色(WxAcc) / 1=页面底(WxBg) / 2=卡片底(WxCard/Float) / 3=主文字(WxInk) / 4=边框线(WxLine) / 5=外框(WxBezel)
+        private BepInEx.Configuration.ConfigEntry<bool> cfgAutoGameAvatar;
+        private BepInEx.Configuration.ConfigEntry<bool> cfgCustomAccentOn;
+        private BepInEx.Configuration.ConfigEntry<string> cfgCustomAccentHex;
+        private static readonly string[] CustomSlotNames = new string[] { "主题色", "页面底", "卡片底", "主文字", "边框线", "手机框" };
+        private readonly Color?[] customColsLight = new Color?[6];
+        private readonly Color?[] customColsDark = new Color?[6];
+        private bool customThemeLoaded = false;
+        private int customSlotIdx = 0;
+        private int customThemeVer = 0;
+        private float customAccH = 0.58f, customAccS = 0.72f, customAccV = 0.90f;
+        private float customSvBuiltH = -1f;
+        private Texture2D customSvTex = null;
+        private Texture2D customHueTex = null;
+        private bool customDragSv = false;
+        private bool customDragHue = false;
+        private Rect customPickerScrollBounds = Rect.zero;
+
+        private string CustomThemePath()
+        {
+            return System.IO.Path.Combine(DataRoot, "custom_theme.json");
+        }
+
+        private void InitVisualCustomCfg()
+        {
+            if (cfgAutoGameAvatar == null)
+                cfgAutoGameAvatar = Config.Bind("UI", "AutoGameAvatar", false,
+                    "未手动上传头像时，自动读取游戏原生小人头像缩略图（默认关闭，保持字母头像）");
+            if (cfgCustomAccentOn == null)
+                cfgCustomAccentOn = Config.Bind("UI", "CustomAccentEnabled", false,
+                    "启用自定义手机配色调色盘");
+            if (cfgCustomAccentHex == null)
+                cfgCustomAccentHex = Config.Bind("UI", "CustomAccentHex", "#2B7FFF",
+                    "兼容旧版自定义主题强调色");
+            if (!customThemeLoaded)
+            {
+                customThemeLoaded = true;
+                try
+                {
+                    string p = CustomThemePath();
+                    if (System.IO.File.Exists(p))
+                    {
+                        Newtonsoft.Json.Linq.JObject root = Newtonsoft.Json.Linq.JObject.Parse(System.IO.File.ReadAllText(p, System.Text.Encoding.UTF8));
+                        Newtonsoft.Json.Linq.JArray lArr = root["light"] as Newtonsoft.Json.Linq.JArray;
+                        Newtonsoft.Json.Linq.JArray dArr = root["dark"] as Newtonsoft.Json.Linq.JArray;
+                        for (int i = 0; i < 6; i++)
+                        {
+                            Color c;
+                            if (lArr != null && i < lArr.Count && !string.IsNullOrEmpty((string)lArr[i]) && ColorUtility.TryParseHtmlString((string)lArr[i], out c))
+                                customColsLight[i] = c;
+                            if (dArr != null && i < dArr.Count && !string.IsNullOrEmpty((string)dArr[i]) && ColorUtility.TryParseHtmlString((string)dArr[i], out c))
+                                customColsDark[i] = c;
+                        }
+                    }
+                    else if (!string.IsNullOrEmpty(cfgCustomAccentHex.Value))
+                    {
+                        Color c;
+                        if (ColorUtility.TryParseHtmlString(cfgCustomAccentHex.Value, out c))
+                        {
+                            customColsLight[0] = c;
+                            customColsDark[0] = c;
+                        }
+                    }
+                }
+                catch { }
+                SyncPickerFromCurrentSlot();
+            }
+        }
+
+        private bool AutoGameAvatarOn
+        {
+            get { InitVisualCustomCfg(); return cfgAutoGameAvatar.Value; }
+        }
+
+        private bool CustomAccentOn
+        {
+            get { InitVisualCustomCfg(); return cfgCustomAccentOn.Value; }
+        }
+
+        private Color DefaultSlotColor(int slot)
+        {
+            WxTone t = WxT;
+            switch (slot)
+            {
+                case 0: return darkMode ? t.AccD : t.AccL;
+                case 1: return darkMode ? t.BgD : t.BgL;
+                case 2: return darkMode ? t.FloatD : t.FloatL;
+                case 3: return darkMode ? t.InkD : t.InkL;
+                case 4: return darkMode ? t.LineD : t.LineL;
+                case 5: return darkMode ? t.BezelD : t.BezelL;
+                default: return darkMode ? t.AccD : t.AccL;
+            }
+        }
+
+        private bool TryGetCustomSlotColor(int slot, out Color col)
+        {
+            InitVisualCustomCfg();
+            if (!cfgCustomAccentOn.Value || slot < 0 || slot >= 6) { col = Color.white; return false; }
+            Color?[] arr = darkMode ? customColsDark : customColsLight;
+            if (!arr[slot].HasValue) { col = Color.white; return false; }
+            Color raw = arr[slot].Value;
+            raw.a = 1f;
+            col = raw;
+            return true;
+        }
+
+        private Color CurrentSlotEffectiveColor(int slot)
+        {
+            Color c;
+            if (TryGetCustomSlotColor(slot, out c)) return c;
+            return DefaultSlotColor(slot);
+        }
+
+        private void SyncPickerFromCurrentSlot()
+        {
+            Color c = CurrentSlotEffectiveColor(customSlotIdx);
+            Color.RGBToHSV(c, out customAccH, out customAccS, out customAccV);
+            customSvBuiltH = -1f;
+        }
+
+        private void ApplyLivePickerToSlot()
+        {
+            Color raw = Color.HSVToRGB(Mathf.Repeat(customAccH, 1f), Mathf.Clamp01(customAccS), Mathf.Clamp01(customAccV));
+            raw.a = 1f;
+            Color?[] arr = darkMode ? customColsDark : customColsLight;
+            arr[customSlotIdx] = raw;
+            customThemeVer++;
+            ApplyTheme();
+        }
+
+        private void SaveCustomThemeFile()
+        {
+            InitVisualCustomCfg();
+            try
+            {
+                Newtonsoft.Json.Linq.JObject root = new Newtonsoft.Json.Linq.JObject();
+                Newtonsoft.Json.Linq.JArray lArr = new Newtonsoft.Json.Linq.JArray();
+                Newtonsoft.Json.Linq.JArray dArr = new Newtonsoft.Json.Linq.JArray();
+                for (int i = 0; i < 6; i++)
+                {
+                    lArr.Add(customColsLight[i].HasValue ? ("#" + ColorUtility.ToHtmlStringRGB(customColsLight[i].Value)) : "");
+                    dArr.Add(customColsDark[i].HasValue ? ("#" + ColorUtility.ToHtmlStringRGB(customColsDark[i].Value)) : "");
+                }
+                root["light"] = lArr;
+                root["dark"] = dArr;
+                WriteJsonAtomic(CustomThemePath(), root.ToString());
+                if (customColsLight[0].HasValue)
+                    cfgCustomAccentHex.Value = "#" + ColorUtility.ToHtmlStringRGB(customColsLight[0].Value);
+                Config.Save();
+            }
+            catch { }
+        }
+
+        private void EnsureColorPickerTextures()
+        {
+            if (customHueTex == null)
+            {
+                customHueTex = new Texture2D(180, 1, TextureFormat.RGBA32, false);
+                customHueTex.wrapMode = TextureWrapMode.Clamp;
+                customHueTex.filterMode = FilterMode.Bilinear;
+                Color[] cols = new Color[180];
+                for (int x = 0; x < 180; x++)
+                    cols[x] = Color.HSVToRGB(x / 179f, 0.90f, 0.96f);
+                customHueTex.SetPixels(cols);
+                customHueTex.Apply(false, false);
+            }
+            if (customSvTex == null || Mathf.Abs(customSvBuiltH - customAccH) > 0.002f)
+            {
+                if (customSvTex == null)
+                {
+                    customSvTex = new Texture2D(64, 64, TextureFormat.RGBA32, false);
+                    customSvTex.wrapMode = TextureWrapMode.Clamp;
+                    customSvTex.filterMode = FilterMode.Bilinear;
+                }
+                customSvBuiltH = customAccH;
+                Color[] pix = new Color[64 * 64];
+                for (int y = 0; y < 64; y++)
+                {
+                    float v = y / 63f;
+                    for (int x = 0; x < 64; x++)
+                    {
+                        float s = x / 63f;
+                        pix[y * 64 + x] = Color.HSVToRGB(Mathf.Repeat(customAccH, 1f), s, v);
+                    }
+                }
+                customSvTex.SetPixels(pix);
+                customSvTex.Apply(false, false);
+            }
+        }
+
+        private void DrawCustomAccentCard(float x, float y, float cw, out float usedH)
+        {
+            InitVisualCustomCfg();
+            bool on = cfgCustomAccentOn.Value;
+            usedH = on ? 314f : 48f;
+            ApCard(new Rect(x, y, cw, usedH));
+
+            GUI.Label(new Rect(x + 16f, y + 12f, 130f, 22f), "自定义调色盘", apBody);
+            if (on)
+            {
+                Color curC = CurrentSlotEffectiveColor(customSlotIdx);
+                ApFill(new Rect(x + cw - 134f, y + 15f, 16f, 16f), 8f, curC);
+                GUI.Label(new Rect(x + cw - 114f, y + 12f, 48f, 22f),
+                    "#" + ColorUtility.ToHtmlStringRGB(curC), St(10, WxDim, TextAnchor.MiddleLeft, false));
+            }
+            ApSwitch(new Rect(x + cw - 62f, y + 10f, 46f, 28f), on, delegate (bool v)
+            {
+                cfgCustomAccentOn.Value = v;
+                Config.Save();
+                customThemeVer++;
+                ApplyTheme();
+                if (v) SyncPickerFromCurrentSlot();
+            }, "set_custom_acc");
+
+            if (!on) { customPickerScrollBounds = Rect.zero; return; }
+
+            EnsureColorPickerTextures();
+            float iy = y + 46f;
+            float iw = cw - 32f;
+
+            // 0) 6 部件切换网格（3×2，严格整数等分列宽，左齐 x+16、右齐 x+cw-16）
+            Color?[] curArr = darkMode ? customColsDark : customColsLight;
+            for (int si = 0; si < 6; si++)
+            {
+                int row = si / 3, col = si % 3;
+                Rect sr = ApGridCell(x + 16f, iy + row * 30f, iw, 3, col, 6f, 24f);
+                bool active = (customSlotIdx == si);
+                ApFill(sr, 8f, active ? new Color(WxAcc.r, WxAcc.g, WxAcc.b, 0.18f)
+                    : (darkMode ? new Color(1f, 1f, 1f, 0.06f) : new Color(0f, 0f, 0f, 0.04f)));
+                Color scCol = CurrentSlotEffectiveColor(si);
+                Rect dotR = new Rect(sr.x + 6f, sr.y + 6f, 12f, 12f);
+                bool lightDot = (scCol.r * 0.3f + scCol.g * 0.6f + scCol.b * 0.1f) > 0.80f;
+                if (lightDot) ApStrokeBox(dotR, 6f, scCol, new Color(0f, 0f, 0f, 0.18f));
+                else ApFill(dotR, 6f, scCol);
+                GUI.Label(new Rect(sr.x + 22f, sr.y, sr.width - 25f, sr.height),
+                    CustomSlotNames[si], St(10, active ? WxAcc : (curArr[si].HasValue ? WxInk : WxSub), TextAnchor.MiddleLeft, active));
+                if (GUI.Button(sr, GUIContent.none, GUIStyle.none))
+                {
+                    customSlotIdx = si;
+                    SyncPickerFromCurrentSlot();
+                }
+            }
+            iy += 66f;
+
+            // 1) 2D 饱和度/明度色板（点击/拖动实时调色，已屏蔽外部列表拖动冲突）
+            Rect svR = new Rect(x + 16f, iy, iw, 96f);
+            Rect hueR = new Rect(x + 16f, iy + 106f, iw, 18f);
+            customPickerScrollBounds = new Rect(svR.x - 4f, svR.y - 4f, svR.width + 8f, (hueR.yMax - svR.y) + 8f);
+
+            Color oldC = GUI.color;
+            GUI.color = Color.white;
+            GUI.DrawTexture(svR, customSvTex, ScaleMode.StretchToFill);
+            GUI.color = oldC;
+
+            Event ev = Event.current;
+            if (ev.type == EventType.MouseDown && svR.Contains(ev.mousePosition))
+            {
+                customDragSv = true;
+                customAccS = Mathf.Clamp01((ev.mousePosition.x - svR.x) / svR.width);
+                customAccV = Mathf.Clamp01(1f - (ev.mousePosition.y - svR.y) / svR.height);
+                ApplyLivePickerToSlot();
+                ev.Use();
+            }
+            else if (ev.type == EventType.MouseDrag && customDragSv)
+            {
+                customAccS = Mathf.Clamp01((ev.mousePosition.x - svR.x) / svR.width);
+                customAccV = Mathf.Clamp01(1f - (ev.mousePosition.y - svR.y) / svR.height);
+                ApplyLivePickerToSlot();
+                ev.Use();
+            }
+            else if (ev.type == EventType.MouseUp && customDragSv)
+            {
+                customDragSv = false;
+                SaveCustomThemeFile();
+                ev.Use();
+            }
+
+            float dotX = svR.x + customAccS * svR.width;
+            float dotY = svR.y + (1f - customAccV) * svR.height;
+            ApFill(new Rect(dotX - 7f, dotY - 7f, 14f, 14f), 7f, Color.white);
+            ApFill(new Rect(dotX - 5f, dotY - 5f, 10f, 10f), 5f, CurrentSlotEffectiveColor(customSlotIdx));
+
+            iy += 106f;
+
+            // 2) 彩虹色相条（Hue Bar）
+            GUI.color = Color.white;
+            GUI.DrawTexture(hueR, customHueTex, ScaleMode.StretchToFill);
+            GUI.color = oldC;
+
+            if (ev.type == EventType.MouseDown && hueR.Contains(ev.mousePosition))
+            {
+                customDragHue = true;
+                customAccH = Mathf.Clamp01((ev.mousePosition.x - hueR.x) / hueR.width);
+                ApplyLivePickerToSlot();
+                ev.Use();
+            }
+            else if (ev.type == EventType.MouseDrag && customDragHue)
+            {
+                customAccH = Mathf.Clamp01((ev.mousePosition.x - hueR.x) / hueR.width);
+                ApplyLivePickerToSlot();
+                ev.Use();
+            }
+            else if (ev.type == EventType.MouseUp && customDragHue)
+            {
+                customDragHue = false;
+                SaveCustomThemeFile();
+                ev.Use();
+            }
+
+            float hx = hueR.x + Mathf.Clamp01(customAccH) * hueR.width;
+            ApFill(new Rect(hx - 4f, hueR.y - 2f, 8f, hueR.height + 4f), 4f, Color.white);
+            ApFill(new Rect(hx - 2.5f, hueR.y, 5f, hueR.height), 2.5f, Color.HSVToRGB(customAccH, 0.9f, 0.95f));
+
+            iy += 28f;
+
+            // 3) 精选快捷色点（左右两端与色板精确对齐） + 底部「重置此项 / 全部默认」
+            Color[] presets = new Color[] {
+                C(0.95f, 0.36f, 0.56f), C(0.18f, 0.72f, 0.65f), C(0.55f, 0.40f, 0.95f), C(0.98f, 0.56f, 0.16f),
+                C(0.18f, 0.52f, 0.96f), C(0.32f, 0.72f, 0.38f), C(0.96f, 0.95f, 0.93f), C(0.11f, 0.12f, 0.15f)
+            };
+            float px0 = Mathf.Round(x + 16f);
+            float pStep = (iw - 20f) / (presets.Length - 1);
+            for (int pi = 0; pi < presets.Length; pi++)
+            {
+                Rect pr = new Rect(Mathf.Round(px0 + pi * pStep), Mathf.Round(iy + 2f), 20f, 20f);
+                bool lightPre = (presets[pi].r * 0.3f + presets[pi].g * 0.6f + presets[pi].b * 0.1f) > 0.80f;
+                if (lightPre) ApStrokeBox(pr, 10f, presets[pi], new Color(0f, 0f, 0f, 0.16f));
+                else ApFill(pr, 10f, presets[pi]);
+                if (GUI.Button(pr, GUIContent.none, GUIStyle.none))
+                {
+                    Color.RGBToHSV(presets[pi], out customAccH, out customAccS, out customAccV);
+                    ApplyLivePickerToSlot();
+                    SaveCustomThemeFile();
+                }
+            }
+
+            iy += 32f;
+            Rect rstOne = ApGridCell(x + 16f, iy, iw, 2, 0, 8f, 24f);
+            Rect rstAll = ApGridCell(x + 16f, iy, iw, 2, 1, 8f, 24f);
+            ApFill(rstOne, 12f, darkMode ? new Color(1f, 1f, 1f, 0.07f) : new Color(0f, 0f, 0f, 0.05f));
+            GUI.Label(rstOne, "重置「" + CustomSlotNames[customSlotIdx] + "」", St(10, WxSub, TextAnchor.MiddleCenter, false));
+            if (GUI.Button(rstOne, GUIContent.none, GUIStyle.none))
+            {
+                curArr[customSlotIdx] = null;
+                customThemeVer++;
+                ApplyTheme();
+                SyncPickerFromCurrentSlot();
+                SaveCustomThemeFile();
+            }
+            ApFill(rstAll, 12f, darkMode ? new Color(1f, 1f, 1f, 0.07f) : new Color(0f, 0f, 0f, 0.05f));
+            GUI.Label(rstAll, "全部恢复默认", St(10, WxSub, TextAnchor.MiddleCenter, false));
+            if (GUI.Button(rstAll, GUIContent.none, GUIStyle.none))
+            {
+                for (int i = 0; i < 6; i++) curArr[i] = null;
+                customThemeVer++;
+                ApplyTheme();
+                SyncPickerFromCurrentSlot();
+                SaveCustomThemeFile();
+            }
+        }
+
         // ---------- 子页 1：外观与壁纸 ----------
         private void DrawSettingsLookSub(float top, float px, float pw)
         {
-            ApBack(top + 6f, "外观与壁纸", "", delegate { hkCapture = false; setSub = 0; setScroll = Vector2.zero; });
+            ApBack(top + 6f, "外观与壁纸", "", delegate { hkCapture = false; customDragSv = false; customDragHue = false; setSub = 0; setScroll = Vector2.zero; });
 
             float viewTop = top + 54f;
             float viewH = H - (viewTop - PanelRect.y) - 10f;
             if (viewH < 120f) viewH = 120f;
             Rect view = new Rect(px, viewTop, pw, viewH);
-            float cw = pw - 6f;
+            float cw = Mathf.Floor(pw - 6f);
+            float iw = cw - 32f;
 
             BgInit(); BgTick();
-            float c1 = 350f;
+            InitVisualCustomCfg();
+            // 统一 46px 标准行高，快捷键仅在录入态展开提示行，绝不留大片空白
+            float yFontOff = hkCapture ? 310f : 290f;
+            float c1 = yFontOff + 92f;
+            float cAcc = CustomAccentOn ? 314f : 48f;
             float c2 = bgEnabled ? 316f : 48f;
-            float contentH = c1 + 18f + 22f + c2 + 10f + 82f;
-            setScroll = DragScroll("set_look", view, setScroll, contentH);
+            float contentH = c1 + 14f + cAcc + 16f + 22f + c2 + 12f + 82f;
+            // 在调色盘色板/色相条上按住拖动时屏蔽列表拖动滚动，绝不打架！
+            bool overPicker = false;
+            if (CustomAccentOn && customPickerScrollBounds.width > 1f)
+            {
+                Vector2 localMp = Event.current.mousePosition - new Vector2(view.x, view.y) + setScroll;
+                overPicker = customPickerScrollBounds.Contains(localMp);
+            }
+            if (!customDragSv && !customDragHue && !overPicker)
+                setScroll = DragScroll("set_look", view, setScroll, contentH);
             setScroll = GUI.BeginScrollView(view, setScroll, new Rect(0f, 0f, cw, Mathf.Max(viewH, contentH)),
                 false, false, GUIStyle.none, GUIStyle.none);
 
             float y = 2f;
             ApCard(new Rect(0f, y, cw, c1));
+
+            // 行 1：夜间模式 (0..46)
             GUI.Label(new Rect(16f, y + 12f, 110f, 22f), "夜间模式", apBody);
-            ApSwitch(new Rect(cw - 62f, y + 10f, 46f, 28f), darkMode,
+            ApSwitch(new Rect(cw - 62f, y + 9f, 46f, 28f), darkMode,
                 delegate (bool v)
                 {
                     darkMode = v;
                     ApplyTheme();
+                    SyncPickerFromCurrentSlot();
                     try { if (darkCfg != null) { darkCfg.Value = darkMode; Config.Save(); } } catch { }
                 }, "set_dark");
 
-            ApLine(16f, y + 46f, cw - 32f);
-            GUI.Label(new Rect(16f, y + 54f, cw - 32f, 20f), "视觉风格", apBody);
-            float skGap = 6f;
-            float skW3 = (cw - 32f - skGap * 2f) / 3f;
+            // 行 2：视觉风格 3×2 等宽网格 (46..152)
+            ApLine(16f, y + 46f, iw);
+            GUI.Label(new Rect(16f, y + 54f, iw, 20f), "视觉风格", apBody);
             Color skIdleBg = darkMode ? new Color(WxInput.r, WxInput.g, WxInput.b, 1f)
                                       : new Color(0.935f, 0.940f, 0.948f, 1f);
             for (int si = 0; si < UiSkinNames.Length; si++)
             {
                 int row = si / 3, col = si % 3;
-                Rect sr = new Rect(16f + col * (skW3 + skGap), y + 78f + row * 34f, skW3, 28f);
+                Rect sr = ApGridCell(16f, y + 78f + row * 34f, iw, 3, col, 6f, 28f);
                 bool on = (uiSkin == si);
-                if (!on) ApFill(new Rect(sr.x - 1f, sr.y - 1f, sr.width + 2f, sr.height + 2f), 9f, WxLine);
-                ApFill(sr, 8f, on ? WxAcc : skIdleBg);
+                if (on) ApFill(sr, 8f, WxAcc);
+                else ApStrokeBox(sr, 8f, skIdleBg, WxLine);
                 GUI.Label(sr, UiSkinNames[si], on ? apSegOn : apSegOff);
                 if (!on && GUI.Button(sr, GUIContent.none, GUIStyle.none))
                     SetUiSkin(si);
             }
 
-            ApLine(16f, y + 148f, cw - 32f);
-            GUI.Label(new Rect(16f, y + 158f, 64f, 22f), "状态栏", apBody);
-            ApSeg(new Rect(cw - 224f, y + 156f, 208f, 28f),
+            // 行 3：状态栏 (152..198)
+            ApLine(16f, y + 152f, iw);
+            GUI.Label(new Rect(16f, y + 164f, 64f, 22f), "状态栏", apBody);
+            ApSeg(new Rect(cw - 224f, y + 161f, 208f, 28f),
                   new string[] { "灵动岛", "挖孔屏", "悬浮舱", "音乐岛" }, StatusBarStyle,
                   delegate (int i)
                   {
@@ -909,16 +1408,17 @@ namespace ParaAIChat
                       if (statusBarCfg != null) { statusBarCfg.Value = i; Config.Save(); }
                   });
 
-            float oy = y + 142f;
-            ApLine(16f, oy + 52f, cw - 32f);
-            GUI.Label(new Rect(16f, oy + 62f, 110f, 22f), "界面大小", apBody);
+            // 行 4：界面大小 (198..244)
+            ApLine(16f, y + 198f, iw);
+            GUI.Label(new Rect(16f, y + 210f, 110f, 22f), "界面大小", apBody);
             int cur = sc < 0.95f ? 0 : (sc < 1.1f ? 1 : 2);
-            ApSeg(new Rect(cw - 190f, oy + 60f, 174f, 28f), new string[] { "小", "中", "大" }, cur,
+            ApSeg(new Rect(cw - 190f, y + 207f, 174f, 28f), new string[] { "小", "中", "大" }, cur,
                   delegate (int i) { SetScale(i == 0 ? 0.85f : (i == 1 ? 1f : 2f * 0.6f)); });
 
-            ApLine(16f, oy + 96f, cw - 32f);
-            GUI.Label(new Rect(16f, oy + 106f, 140f, 22f), "快捷键", apBody);
-            Rect hb = new Rect(cw - 128f, oy + 103f, 112f, 28f);
+            // 行 5：快捷键 (244..290，录入态 244..310)
+            ApLine(16f, y + 244f, iw);
+            GUI.Label(new Rect(16f, y + 256f, 140f, 22f), "快捷键", apBody);
+            Rect hb = new Rect(cw - 128f, y + 253f, 112f, 28f);
             bool hkBad = hkCapture && !string.IsNullOrEmpty(hkCaptureMsg);
             Color hbBg = hkCapture
                 ? new Color(WxAcc.r, WxAcc.g, WxAcc.b, 0.20f)
@@ -935,46 +1435,58 @@ namespace ParaAIChat
                 if (hkCapture) HkArm();
             }
             if (hkCapture)
-                GUI.Label(new Rect(16f, oy + 136f, cw - 32f, 16f), "小键盘可直接用；字母数字需搭配 Ctrl 或 Alt", apHint);
+                GUI.Label(new Rect(16f, y + 286f, iw, 16f), "小键盘可直接用；字母数字需搭配 Ctrl 或 Alt", apHint);
 
-            ApLine(16f, oy + 160f, cw - 32f);
-            Rect fRow = new Rect(0f, oy + 162f, cw, 38f);
-            GUI.Label(new Rect(16f, oy + 170f, 84f, 22f), "界面字体", apBody);
-            GUI.Label(new Rect(104f, oy + 170f, cw - 134f, 22f),
+            // 行 6：界面字体 (yFontOff .. yFontOff+46，右侧箭头严格对齐 cw-16)
+            float yF = y + yFontOff;
+            ApLine(16f, yF, iw);
+            Rect fRow = new Rect(0f, yF + 2f, cw, 42f);
+            GUI.Label(new Rect(16f, yF + 12f, 84f, 22f), "界面字体", apBody);
+            GUI.Label(new Rect(104f, yF + 12f, cw - 138f, 22f),
                 WxClip(CurrentFontLabel(), 14), St(12, WxSub, TextAnchor.MiddleRight, false));
-            IcDraw(new Rect(cw - 26f, oy + 173f, 14f, 14f), "chevron-right", WxDim);
+            IcDraw(new Rect(cw - 30f, yF + 16f, 14f, 14f), "chevron-right", WxDim);
             if (GUI.Button(fRow, GUIContent.none, GUIStyle.none))
             {
                 ScanAvailableFonts(false);
                 fontPickerScroll = Vector2.zero;
                 fontPickerOpen = true;
             }
-            y += c1 + 16f;
+
+            // 行 7：自动读取小人游戏头像 (yFontOff+46 .. yFontOff+92)
+            ApLine(16f, yF + 46f, iw);
+            GUI.Label(new Rect(16f, yF + 58f, 180f, 22f), "自动读取小人游戏头像", apBody);
+            ApSwitch(new Rect(cw - 62f, yF + 55f, 46f, 28f), AutoGameAvatarOn,
+                delegate (bool v) { InitVisualCustomCfg(); cfgAutoGameAvatar.Value = v; Config.Save(); }, "set_auto_av");
+            y += c1 + 14f;
+
+            float accUsedH;
+            DrawCustomAccentCard(0f, y, cw, out accUsedH);
+            y += accUsedH + 16f;
 
             ApSection(0f, y, "自定义壁纸"); y += 22f;
             ApCard(new Rect(0f, y, cw, c2));
             GUI.Label(new Rect(16f, y + 12f, 140f, 22f), "启用壁纸", apBody);
-            ApSwitch(new Rect(cw - 62f, y + 10f, 46f, 28f), bgEnabled,
+            ApSwitch(new Rect(cw - 62f, y + 9f, 46f, 28f), bgEnabled,
                   delegate (bool v) { bgEnabled = v; BgSave(); BgInvalidate(); }, "set_bg");
 
             if (bgEnabled)
             {
-                DrawBgPickRow(new Rect(12f, y + 46f, cw - 24f, 36f), false);
-                DrawBgPickRow(new Rect(12f, y + 86f, cw - 24f, 36f), true);
+                DrawBgPickRow(new Rect(16f, y + 46f, iw, 36f), false);
+                DrawBgPickRow(new Rect(16f, y + 86f, iw, 36f), true);
 
-                ApLine(16f, y + 130f, cw - 32f);
+                ApLine(16f, y + 130f, iw);
                 float sy = y + 138f;
-                ApSlider(new Rect(16f, sy, cw - 32f, 30f), "手机模糊", bgPhoneBlur,
+                ApSlider(new Rect(16f, sy, iw, 30f), "手机模糊", bgPhoneBlur,
                          delegate (float v) { if (Mathf.Abs(v - bgPhoneBlur) > 0.001f) { bgPhoneBlur = v; BgSave(); } });
                 sy += 40f;
-                ApSlider(new Rect(16f, sy, cw - 32f, 30f), "音乐模糊", bgMusicBlur,
+                ApSlider(new Rect(16f, sy, iw, 30f), "音乐模糊", bgMusicBlur,
                          delegate (float v) { if (Mathf.Abs(v - bgMusicBlur) > 0.001f) { bgMusicBlur = v; BgSave(); } });
                 sy += 40f;
-                ApSlider(new Rect(16f, sy, cw - 32f, 30f), "背景浓度", bgOpacity,
+                ApSlider(new Rect(16f, sy, iw, 30f), "背景浓度", bgOpacity,
                          delegate (float v) { if (Mathf.Abs(v - bgOpacity) > 0.001f) { bgOpacity = v; BgSave(); } });
 
-                GUI.Label(new Rect(16f, y + 254f, cw - 32f, 16f), BgStatusLine(), apSub);
-                Rect pv = new Rect(16f, y + 276f, cw - 32f, 26f);
+                GUI.Label(new Rect(16f, y + 254f, iw, 16f), BgStatusLine(), apSub);
+                Rect pv = new Rect(16f, y + 276f, iw, 26f);
                 ApFill(pv, 8f, WxGap);
                 Texture2D pvTex = bgWallPhone;
                 if (pvTex == null)
@@ -992,9 +1504,10 @@ namespace ParaAIChat
             }
             y += c2 + 12f;
 
-            float hw = (cw - 8f) * 0.5f;
-            ApButton(new Rect(0f, y, hw, 34f), "游戏内选图", delegate { bgPickMusic = false; OpenBgBrowse(); }, false);
-            ApButton(new Rect(hw + 8f, y, hw, 34f), "恢复默认背景", delegate { BgResetAll(); }, false);
+            Rect bPick = ApGridCell(0f, y, cw, 2, 0, 8f, 34f);
+            Rect bReset = ApGridCell(0f, y, cw, 2, 1, 8f, 34f);
+            ApButton(bPick, "游戏内选图", delegate { bgPickMusic = false; OpenBgBrowse(); }, false);
+            ApButton(bReset, "恢复默认背景", delegate { BgResetAll(); }, false);
             y += 42f;
             ApButton(new Rect(0f, y, cw, 34f), "角色头像管理", delegate { OpenAvatarEntry(); }, false);
 
@@ -1040,13 +1553,13 @@ namespace ParaAIChat
             float y = top + 54f;
 
             ApSection(px, y, "市民主动互动"); y += 22f;
-            float c1 = 96f;
+            float c1 = 158f;
             ApCard(new Rect(px, y, pw, c1));
             GUI.Label(new Rect(px + 16f, y + 12f, 180f, 22f), "市民主动发微信", apBody);
-            ApSwitch(new Rect(px + pw - 62f, y + 10f, 46f, 28f), ProactiveOn,
+            ApSwitch(new Rect(px + pw - 62f, y + 9f, 46f, 28f), ProactiveOn,
                   delegate (bool v) { InitProactiveCfg(); cfgProactiveOn.Value = v; Config.Save(); }, "set_pro_on");
 
-            ApLine(px + 16f, y + 47f, pw - 32f);
+            ApLine(px + 16f, y + 46f, pw - 32f);
             GUI.Label(new Rect(px + 16f, y + 58f, 96f, 22f), "冷却间隔", apBody);
             int[] cds = new int[] { 3, 8, 15, 30 };
             int cdIdx = 1;
@@ -1054,6 +1567,13 @@ namespace ParaAIChat
             for (int ci = 0; ci < cds.Length; ci++) if (curCd == cds[ci]) { cdIdx = ci; break; }
             ApSeg(new Rect(px + pw - 196f, y + 55f, 180f, 28f), new string[] { "3分", "8分", "15分", "30分" }, cdIdx,
                   delegate (int i) { InitProactiveCfg(); cfgProactiveCooldownMin.Value = cds[i]; Config.Save(); });
+
+            ApLine(px + 16f, y + 92f, pw - 32f);
+            GUI.Label(new Rect(px + 16f, y + 104f, pw - 96f, 20f), "同地块 / 面对面免打扰", apBody);
+            GUI.Label(new Rect(px + 16f, y + 128f, pw - 96f, 18f), "在同一地块或正面对面聊时不弹私聊",
+                St(10, WxDim, TextAnchor.MiddleLeft, false));
+            ApSwitch(new Rect(px + pw - 62f, y + 111f, 46f, 28f), ProactiveMuteSamePlaceOn,
+                  delegate (bool v) { InitProactiveCfg(); cfgProactiveMuteSamePlace.Value = v; Config.Save(); }, "set_pro_mute_same");
             y += c1 + 16f;
 
             ApSection(px, y, "聊天反哺游戏状态"); y += 22f;
@@ -1127,16 +1647,17 @@ namespace ParaAIChat
             GUI.EndScrollView();
         }
 
-        // 「手机背景 / 音乐背景」一行：整行都能点，右侧只是视觉上的按钮
+        // 「手机背景 / 音乐背景」一行：整行都能点，左右严格对齐卡片 16px 内边距标准轴
         private void DrawBgPickRow(Rect r, bool music)
         {
-            ApFill(r, 10f, WxCard);
-            GUI.Label(new Rect(r.x + 12f, r.y, 44f, r.height), music ? "音乐" : "手机", apSub);
-            GUI.Label(new Rect(r.x + 54f, r.y, r.width - 132f, r.height), BgPickLabel(music), apBody);
-            Rect btn = new Rect(r.x + r.width - 68f, r.y + 5f, 60f, 26f);
+            Rect sr = ApSnapRect(r);
+            ApFill(sr, 10f, WxCard);
+            GUI.Label(new Rect(sr.x, sr.y, 40f, sr.height), music ? "音乐" : "手机", apSub);
+            GUI.Label(new Rect(sr.x + 44f, sr.y, sr.width - 116f, sr.height), BgPickLabel(music), apBody);
+            Rect btn = new Rect(sr.xMax - 64f, sr.y + 5f, 64f, 26f);
             ApFill(btn, 8f, WxAcc);
             GUI.Label(btn, "浏览…", apSegOn);
-            if (GUI.Button(r, GUIContent.none, GUIStyle.none))
+            if (GUI.Button(sr, GUIContent.none, GUIStyle.none))
             {
                 // 直接弹 Windows 原生「打开」对话框：能排序、切缩略图视图、搜索、预览。
                 // 游戏内那个列表只留作次要入口（全屏不便切出时用）。
@@ -1360,16 +1881,15 @@ namespace ParaAIChat
             float cardH = 92f;
             ApCard(new Rect(0f, cy, cw, cardH));
             Rect av = new Rect(16f, cy + 16f, 60f, 60f);
+            AssetCharacter selfCh = HasBoundSelf ? GetBoundSelfChar() : null;
             Texture2D mv = GetMeAvatar();
             if (mv != null)
             {
-                GUI.DrawTexture(av, mv, ScaleMode.ScaleToFit);
+                DrawAvatarTexFitted(av, mv, selfCh, false, true);
             }
             else
             {
-                GUI.color = WxAcc;
-                GUI.DrawTexture(av, apAvatarSq);
-                GUI.color = Color.white;
+                ApFill(av, 30f, (selfCh != null) ? ColorFromName(selfCh) : WxAcc);
                 string nm0 = string.IsNullOrEmpty(MeName) ? "?" : MeName.Substring(0, 1);
                 GUI.Label(av, nm0, apAvatarTx);
             }

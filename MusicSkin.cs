@@ -525,8 +525,7 @@ namespace ParaAIChat
 
             // 1) 主视觉卡片：每日推荐（真封面 + 今日首曲 + 一键播放）
             Rect hero = new Rect(0f, y, pw, 94f);
-            ApFill(new Rect(hero.x - 1f, hero.y - 1f, hero.width + 2f, hero.height + 2f), 17f, cardBorder);
-            ApFill(hero, 16f, cardBg);
+            ApStrokeBox(hero, 16f, cardBg, cardBorder);
 
             Rect hCov = new Rect(hero.x + 12f, hero.y + 12f, 70f, 70f);
             Texture2D heroTex = (nsDailySongs.Count > 0) ? MuCover(nsDailySongs[0]) : null;
@@ -574,8 +573,7 @@ namespace ParaAIChat
                     Playlist p = muLists[i];
                     int r = i / 2, c = i % 2;
                     Rect mr = new Rect(c * (mw + 8f), y + r * (mh + 8f), mw, mh);
-                    ApFill(new Rect(mr.x - 1f, mr.y - 1f, mr.width + 2f, mr.height + 2f), 11f, cardBorder);
-                    ApFill(mr, 10f, cardBg);
+                    ApStrokeBox(mr, 10f, cardBg, cardBorder);
 
                     Rect cr = new Rect(mr.x + 4f, mr.y + 4f, 40f, 40f);
                     Texture2D ct = MuCoverUrl(p.picUrl);
@@ -1028,8 +1026,7 @@ namespace ParaAIChat
             Color cardBg = darkMode ? new Color(0.165f, 0.176f, 0.205f, 1f) : Color.white;
             Color cardBd = darkMode ? new Color(1f, 1f, 1f, 0.08f) : new Color(0f, 0f, 0f, 0.06f);
             Rect menuBox = new Rect(px, y + 4f, pw, rh * names.Length);
-            ApFill(new Rect(menuBox.x - 1f, menuBox.y - 1f, menuBox.width + 2f, menuBox.height + 2f), 15f, cardBd);
-            ApFill(menuBox, 14f, cardBg);
+            ApStrokeBox(menuBox, 14f, cardBg, cardBd);
 
             for (int i = 0; i < names.Length; i++)
             {
@@ -1398,8 +1395,7 @@ namespace ParaAIChat
             float sh = 270f;
             float sy = fullBottom - sh - 22f;
             Rect box = new Rect(px, sy, pw, sh);
-            ApFill(new Rect(box.x - 1f, box.y - 1f, box.width + 2f, box.height + 2f), 17f, new Color(1f, 1f, 1f, 0.14f));
-            ApFill(box, 16f, new Color(0.12f, 0.13f, 0.17f, 0.98f));
+            ApStrokeBox(box, 16f, new Color(0.12f, 0.13f, 0.17f, 0.98f), new Color(1f, 1f, 1f, 0.14f));
 
             GUI.Label(new Rect(box.x + 14f, box.y + 10f, box.width - 54f, 22f),
                 "收藏到歌单", St(14, Color.white, TextAnchor.MiddleLeft, true));
@@ -1865,8 +1861,7 @@ namespace ParaAIChat
             float sh = Mathf.Max(300f, bottom - top - 8f);
             float sy = top + 4f;
             Rect box = new Rect(px, sy, pw, sh);
-            ApFill(new Rect(box.x - 1f, box.y - 1f, box.width + 2f, box.height + 2f), 17f, WxLine);
-            ApFill(box, 16f, darkMode ? new Color(0.14f, 0.15f, 0.18f, 1f) : Color.white);
+            ApStrokeBox(box, 16f, darkMode ? new Color(0.14f, 0.15f, 0.18f, 1f) : Color.white, WxLine);
 
             // 顶部返回条（独立子视图，绝不和下层撞点击）
             Rect bkR = new Rect(box.x + 10f, box.y + 8f, 26f, 26f);
@@ -2219,8 +2214,7 @@ namespace ParaAIChat
 
             if (hover)
             {
-                ApFill(new Rect(box.x - 1f, box.y - 1f, box.width + 2f, box.height + 2f), 17f, new Color(1f, 1f, 1f, 0.16f));
-                ApFill(box, 16f, new Color(0.08f, 0.09f, 0.12f, 0.72f));
+                ApStrokeBox(box, 16f, new Color(0.08f, 0.09f, 0.12f, 0.72f), new Color(1f, 1f, 1f, 0.16f));
 
                 float btnW = 20f, gap = 3f;
                 float by = box.y + 4f;

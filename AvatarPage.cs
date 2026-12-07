@@ -27,6 +27,8 @@ namespace ParaAIChat
         // 每张头像缓存对应文件的最后写入时间：文件被换掉或删掉就重读，
         // 否则换完头像要重启游戏才看得到变化。
         private readonly Dictionary<string, long> avatarStamp = new Dictionary<string, long>();
+        // 游戏原生小人缩略图缓存（从磁盘 .thumbnail 读出的副本单独管理，绝不 Destroy 游戏原生的 ThumbnailTexture）
+        private readonly Dictionary<string, Texture2D> gameThumbFileCache = new Dictionary<string, Texture2D>();
         private readonly Dictionary<string, Texture2D> thumbCache = new Dictionary<string, Texture2D>();
 
         private string avatarDir = "";
@@ -166,6 +168,42 @@ namespace ParaAIChat
             return Path.Combine(AvatarDir, SafeName(n) + ".png");
         }
 
+        // 自动抓取游戏原生小人头像缩略图（不覆盖用户手动上传的自定义头像；未找到时安全返回 null 回退字母块）
+        private Texture2D GetGameNativeAvatar(AssetCharacter c)
+        {
+            if (c == null || !AutoGameAvatarOn) return null;
+            try
+            {
+                Texture2D nativeTex = c.ThumbnailTexture;
+                if (nativeTex != null) return nativeTex;
+                string tfp = c.ThumbnailFilePath;
+                if (!string.IsNullOrEmpty(tfp) && File.Exists(tfp))
+                {
+                    Texture2D cached;
+                    if (gameThumbFileCache.TryGetValue(tfp, out cached))
+                    {
+                        if (cached != null) return cached;
+                        gameThumbFileCache.Remove(tfp);
+                    }
+                    byte[] bytes = File.ReadAllBytes(tfp);
+                    if (bytes != null && bytes.Length > 0)
+                    {
+                        Texture2D tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                        if (tex.LoadImage(bytes))
+                        {
+                            tex.filterMode = FilterMode.Bilinear;
+                            tex.wrapMode = TextureWrapMode.Clamp;
+                            gameThumbFileCache[tfp] = tex;
+                            return tex;
+                        }
+                        Destroy(tex);
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
         private Texture2D GetAvatarTexture(AssetCharacter c)
         {
             string n = NameOf(c);
@@ -185,7 +223,7 @@ namespace ParaAIChat
             if (avatarCache.TryGetValue(key, out t))
             {
                 bool same = avatarStamp.TryGetValue(key, out old) && old == stamp;
-                if (same) return t;
+                if (same) return (t != null) ? t : GetGameNativeAvatar(c);
                 if (t != null) Destroy(t);
                 avatarCache.Remove(key);
             }
@@ -193,11 +231,11 @@ namespace ParaAIChat
             t = LoadCircleTexture(p, 256);
             avatarCache[key] = t;
             avatarStamp[key] = stamp;
-            return t;
+            return (t != null) ? t : GetGameNativeAvatar(c);
         }
 
-        // 自己的头像：单独一个文件，跟角色头像共用缓存与裁剪
-        private Texture2D GetMeAvatar()
+        // 独立读取玩家自设头像（avatars\_me.png），不受当前扮演市民切换影响
+        private Texture2D GetUnboundMeAvatar()
         {
             string mp = Path.Combine(AvatarDir, MeAvatarKey + ".png");
             long stamp = -1;
@@ -219,9 +257,36 @@ namespace ParaAIChat
             return t;
         }
 
-        // 进「我的头像」页：不依赖存档角色，选完写 avatars\_me.png
+        // 自己的头像：若已绑定游戏内市民，直接走该市民头像（自定义上传图或游戏原生头像）；未绑定时走自设 avatars\_me.png
+        private Texture2D GetMeAvatar()
+        {
+            if (HasBoundSelf)
+            {
+                AssetCharacter bc = GetBoundSelfChar();
+                if (bc != null) return GetAvatarTexture(bc);
+            }
+            return GetUnboundMeAvatar();
+        }
+
+        // 进「我的头像」页：已绑定市民时直接改该市民头像，未绑定时写 avatars\_me.png
         private void OpenMeAvatar(int fromPage)
         {
+            if (HasBoundSelf)
+            {
+                AssetCharacter bc = GetBoundSelfChar();
+                if (bc != null)
+                {
+                    selected = bc;
+                    avatarMe = false;
+                    avatarFrom = fromPage;
+                    cropTarget = AvatarKeyOf(bc);
+                    chatErr = "";
+                    importMsg = "";
+                    avatarScanned = false;
+                    page = 3;
+                    return;
+                }
+            }
             avatarMe = true;
             avatarFrom = fromPage;
             cropTarget = MeAvatarKey;

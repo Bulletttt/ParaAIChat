@@ -350,7 +350,7 @@ namespace ParaAIChat
             "\"imp\":3," +
             "\"facts\":[\"值得长期记住的稳定事实/偏好/重要约定/关系转折，最多2条，每条24字内；没有就空数组[]\"]," +
             "\"favor\":0," +
-            "\"shared\":\"只有真正公开的大事（如搬家/恋爱/升职/大请客）才填，必须写清人名，15字内；普通私聊/斗嘴一律留空字符串\"}\n" +
+            "\"shared\":\"只有真正公开的大事（如搬家/恋爱官宣/升职/大请客）才填，必须写清具体人名（严禁用「你/对方/玩家」），15字内；普通私聊/斗嘴/私密事一律留空字符串\"}\n" +
             "严格规则：\n" +
             "1. **主语必须明确**：facts 和 ep 必须写清具体人名（分清聊天对象、角色本人、以及对话中提到的第三方），严禁省略主语，严禁把第三方或角色本人的事安到聊天对象头上。\n" +
             "2. **facts 宁缺毋滥**：只记长期有效的信息（喜好、长期身份、正式约定、重要关系变化）；一次性状态（如「正在画图/刚睡醒/没吃晚饭/发了个表情包/打招呼/随口拌嘴」）一律不写进 facts，直接返回 []；下方提供的「性格/关系参考」仅帮你理解语气，绝不要把性格设定本身抄进 facts。\n" +
@@ -534,13 +534,96 @@ namespace ParaAIChat
                 List<AssetCharacter> all = CharacterManager.Instance != null ? CharacterManager.Instance.Characters : null;
                 if (all != null)
                 {
+                    bool isScoped = key.StartsWith("b_", StringComparison.OrdinalIgnoreCase);
                     for (int i = 0; i < all.Count; i++)
-                        if (all[i] != null && string.Equals(FileKeyOf(all[i]), key, StringComparison.OrdinalIgnoreCase))
-                            return all[i];
+                    {
+                        if (all[i] == null) continue;
+                        string fk = FileKeyOf(all[i]);
+                        if (string.Equals(fk, key, StringComparison.OrdinalIgnoreCase)) return all[i];
+                        if (isScoped && key.EndsWith("_" + fk, StringComparison.OrdinalIgnoreCase)) return all[i];
+                    }
                 }
             }
             catch { }
             return null;
+        }
+
+        // 群聊按需召回「大喇叭（公开大事）」：
+        // 1) 仅当群聊近期话题与该条大事有明确关键词重合（hits >= 2）时才召回，绝不平白无故硬 Cue 旧事；
+        // 2) 逐一核对群里每位成员是否与消息源认识且不交恶，并显式标注「仅 XXX 听说过，其余群员不知情」，杜绝不熟的人穿帮插嘴。
+        private string MemSharedBlockForGroup(List<AssetCharacter> groupMembers, string query)
+        {
+            if (!MemOn || (cfgMemSharedOn != null && !cfgMemSharedOn.Value)) return "";
+            if (groupMembers == null || groupMembers.Count == 0 || string.IsNullOrEmpty(query)) return "";
+
+            List<MemItem> sharedList = new List<MemItem>();
+            MemReadItems(MemSharedPath(), sharedList);
+            if (sharedList.Count == 0) return "";
+
+            HashSet<string> qGrams = MemGrams(query);
+            if (qGrams.Count == 0) return "";
+
+            List<AssetCharacter> active = new List<AssetCharacter>();
+            for (int i = 0; i < groupMembers.Count; i++)
+                if (groupMembers[i] != null && !IsBoundSelf(groupMembers[i])) active.Add(groupMembers[i]);
+            if (active.Count == 0) return "";
+
+            List<MemItem> picked = new List<MemItem>();
+            List<string> pickedTags = new List<string>();
+            List<int> pickedHits = new List<int>();
+
+            for (int i = 0; i < sharedList.Count; i++)
+            {
+                MemItem it = sharedList[i];
+                if (it == null || string.IsNullOrEmpty(it.text)) continue;
+                if (string.IsNullOrEmpty(it.mood) || !it.mood.StartsWith("src:", StringComparison.Ordinal)) continue;
+                AssetCharacter srcC = MemFindCharByKey(it.mood.Substring(4));
+                if (srcC == null) continue;
+
+                // 严格按需召回：至少命中 2 个中文二元组才算聊到相关话题
+                HashSet<string> tGrams = MemGrams(it.text);
+                int hits = 0;
+                foreach (string g in tGrams) if (qGrams.Contains(g)) hits++;
+                if (hits < 2) continue;
+
+                List<string> knowers = new List<string>();
+                for (int k = 0; k < active.Count; k++)
+                {
+                    if (MemCanShareBetween(active[k], srcC))
+                        knowers.Add(NameOf(active[k]));
+                }
+                if (knowers.Count == 0) continue;
+
+                string srcNm = NameOf(srcC);
+                string tag = (knowers.Count >= active.Count)
+                    ? ("（群里大家都听" + srcNm + "提起过）")
+                    : ("（仅 " + string.Join("、", knowers.ToArray()) + " 听" + srcNm + "提起过，其余群员不知情，绝不要插嘴装作知道）");
+                picked.Add(it);
+                pickedTags.Add(tag);
+                pickedHits.Add(hits);
+            }
+
+            if (picked.Count == 0) return "";
+
+            // 按命中度优先、时间较新次之，最多只注入 2 条
+            List<int> order = new List<int>();
+            for (int i = 0; i < picked.Count; i++) order.Add(i);
+            order.Sort(delegate (int a, int b)
+            {
+                int cmp = pickedHits[b].CompareTo(pickedHits[a]);
+                if (cmp != 0) return cmp;
+                return picked[b].at.CompareTo(picked[a].at);
+            });
+            int take = Mathf.Min(2, order.Count);
+
+            StringBuilder sb = new StringBuilder();
+            sb.Append("【熟人圈公开大事（仅聊到相关话题时顺口提及；不知情者严禁装作知道）】\n");
+            for (int i = 0; i < take; i++)
+            {
+                int idx = order[i];
+                sb.Append("- ").Append(picked[idx].text).Append(pickedTags[idx]).Append('\n');
+            }
+            return sb.ToString();
         }
 
         private bool MemCanShareBetween(AssetCharacter a, AssetCharacter b)

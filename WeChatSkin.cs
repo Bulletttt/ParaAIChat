@@ -160,21 +160,68 @@ namespace ParaAIChat
         };
 
         private WxTone WxT { get { return WxTones[Mathf.Clamp(uiSkin, 0, WxTones.Length - 1)]; } }
-        private Color WxAcc    { get { WxTone t = WxT; return darkMode ? t.AccD : t.AccL; } }
-        private Color WxBg     { get { WxTone t = WxT; return darkMode ? t.BgD  : t.BgL; } }
-        private Color WxBarC   { get { WxTone t = WxT; return darkMode ? t.BarD : t.BarL; } }
-        private Color WxCard   { get { WxTone t = WxT; return darkMode ? t.CardD : t.CardL; } }
-        private Color WxGap    { get { WxTone t = WxT; if (!darkMode) return t.BgL;
-                                      return new Color(t.BgD.r * 0.60f, t.BgD.g * 0.60f, t.BgD.b * 0.60f, 1f); } }
-        private Color WxFloat  { get { WxTone t = WxT; return darkMode ? t.FloatD : t.FloatL; } }
-        private Color WxLine   { get { WxTone t = WxT; return darkMode ? t.LineD : t.LineL; } }
+        private Color WxAcc
+        {
+            get { Color c; return TryGetCustomSlotColor(0, out c) ? c : (darkMode ? WxT.AccD : WxT.AccL); }
+        }
+        private Color WxBg
+        {
+            get { Color c; return TryGetCustomSlotColor(1, out c) ? c : (darkMode ? WxT.BgD : WxT.BgL); }
+        }
+        private Color WxBarC
+        {
+            get { Color c; return TryGetCustomSlotColor(1, out c) ? c : (darkMode ? WxT.BarD : WxT.BarL); }
+        }
+        private Color WxCard
+        {
+            get { Color c; return TryGetCustomSlotColor(2, out c) ? c : (darkMode ? WxT.CardD : WxT.CardL); }
+        }
+        private Color WxGap
+        {
+            get
+            {
+                Color bg = WxBg;
+                if (!darkMode) return bg;
+                return new Color(bg.r * 0.60f, bg.g * 0.60f, bg.b * 0.60f, 1f);
+            }
+        }
+        private Color WxFloat
+        {
+            get { Color c; return TryGetCustomSlotColor(2, out c) ? c : (darkMode ? WxT.FloatD : WxT.FloatL); }
+        }
+        private Color WxLine
+        {
+            get { Color c; return TryGetCustomSlotColor(4, out c) ? c : (darkMode ? WxT.LineD : WxT.LineL); }
+        }
         // 输入框 / 下拉的表面色。深色主题永远比卡片亮一档，绝不挖洞。
         private Color WxInput  { get { WxTone t = WxT; return darkMode ? t.InputD : t.InputL; } }
-        private Color WxInk    { get { WxTone t = WxT; return darkMode ? t.InkD : t.InkL; } }
-        private Color WxSub    { get { WxTone t = WxT; return darkMode ? t.SubD : t.SubL; } }
-        private Color WxDim    { get { WxTone t = WxT; return darkMode ? t.DimD : t.DimL; } }
+        private Color WxInk
+        {
+            get { Color c; return TryGetCustomSlotColor(3, out c) ? c : (darkMode ? WxT.InkD : WxT.InkL); }
+        }
+        private Color WxSub
+        {
+            get
+            {
+                Color c;
+                if (TryGetCustomSlotColor(3, out c)) return Color.Lerp(c, WxBg, 0.36f);
+                return darkMode ? WxT.SubD : WxT.SubL;
+            }
+        }
+        private Color WxDim
+        {
+            get
+            {
+                Color c;
+                if (TryGetCustomSlotColor(3, out c)) return Color.Lerp(c, WxBg, 0.56f);
+                return darkMode ? WxT.DimD : WxT.DimL;
+            }
+        }
         private Color WxBadgeC { get { WxTone t = WxT; return darkMode ? t.BadgeD : t.BadgeL; } }
-        private Color WxBezelC { get { WxTone t = WxT; return darkMode ? t.BezelD : t.BezelL; } }
+        private Color WxBezelC
+        {
+            get { Color c; return TryGetCustomSlotColor(5, out c) ? c : (darkMode ? WxT.BezelD : WxT.BezelL); }
+        }
         // 设置类页面的次级文字（字段名、分组标题、值、提示）。
         private Color WxLabel  { get { return darkMode ? Color.Lerp(WxInk, WxSub, 0.38f) : Color.Lerp(WxInk, WxSub, 0.55f); } }
         // 空输入框里的占位示例
@@ -597,7 +644,8 @@ namespace ParaAIChat
             {
                 for (int i = 0; i < rooms.Count; i++)
                 {
-                    if (rooms[i] != null && !string.IsNullOrEmpty(rooms[i].id))
+                    if (rooms[i] != null && !string.IsNullOrEmpty(rooms[i].id)
+                        && GroupAliveInSave(rooms[i]) && GroupVisibleToCurrentSelf(rooms[i]))
                         t += WxUnreadByKey("g_" + rooms[i].id);
                 }
             }
@@ -621,15 +669,15 @@ namespace ParaAIChat
                 // 否则每 2 秒把所有角色的聊天记录整份 JSON 重解析一遍，人一多就卡。
                 string p = null;
                 string sig = "";
+                bool previewFlip = false;
                 try
                 {
-                    bool dummyFlip;
-                    string cand = ResolveChatReadPath(c, out dummyFlip);
+                    string cand = ResolveChatReadPath(c, out previewFlip);
                     p = cand;
                     if (p != null)
                     {
                         FileInfo fi = new FileInfo(p);
-                        sig = fi.Length + "|" + fi.LastWriteTimeUtc.Ticks;
+                        sig = fi.Length + "|" + fi.LastWriteTimeUtc.Ticks + "|" + (previewFlip ? "1" : "0");
                     }
                 }
                 catch { }
@@ -655,6 +703,7 @@ namespace ParaAIChat
                             string s = (arr[k]["text"] == null) ? "" : (string)arr[k]["text"];
                             if (string.IsNullOrEmpty(s)) continue;
                             bool mine = arr[k]["mine"] != null && (bool)arr[k]["mine"];
+                            if (previewFlip) mine = !mine;
                             info.preview = WxClip((mine ? "我: " : "") + ChatMessagePreviewText(s), 24);
                             break;
                         }
@@ -724,11 +773,15 @@ namespace ParaAIChat
             {
                 if (!momentsLoaded) LoadMoments();
                 if (moments.Count == 0) return "还没有动态，去看看大家最近在做什么";
-                // moments 按新到旧排（索引 0 最新）；再按时间戳兜底取最新一条
-                Moment best = moments[0];
-                for (int i = 1; i < moments.Count; i++)
-                    if (moments[i].at > best.at) best = moments[i];
-                return WxClip(best.author + "：" + best.text, 24);
+                // moments 按新到旧插入（索引 0 最新），按当前视角可见性取第一条，确保玩家刚发的动态立刻显示在预览里
+                for (int i = 0; i < moments.Count; i++)
+                {
+                    Moment m = moments[i];
+                    if (m == null || !MomentVisibleToCurrentSelf(m)) continue;
+                    string previewTxt = string.IsNullOrEmpty(m.text) ? "[图片]" : m.text;
+                    return WxClip(m.author + "：" + previewTxt, 24);
+                }
+                return "还没有动态，去看看大家最近在做什么";
             }
             catch { return "看看大家最近在做什么"; }
         }
@@ -823,10 +876,8 @@ namespace ParaAIChat
 
                 Rect msBtn = new Rect(px + pw - 84f, top + (barH - 32f) * 0.5f, 32f, 32f);
                 Rect mpBtn = new Rect(px + pw - 44f, top + (barH - 32f) * 0.5f, 32f, 32f);
-                ApFill(new Rect(msBtn.x - 1f, msBtn.y - 1f, msBtn.width + 2f, msBtn.height + 2f), 17f, WxLine);
-                ApFill(msBtn, 16f, WxFloat);
-                ApFill(new Rect(mpBtn.x - 1f, mpBtn.y - 1f, mpBtn.width + 2f, mpBtn.height + 2f), 17f, WxLine);
-                ApFill(mpBtn, 16f, WxFloat);
+                ApStrokeBox(msBtn, 16f, WxFloat, WxLine);
+                ApStrokeBox(mpBtn, 16f, WxFloat, WxLine);
                 Rect msrIcon = new Rect(msBtn.x + 8f, msBtn.y + 8f, 16f, 16f);
                 Rect mplIcon = new Rect(mpBtn.x + 8f, mpBtn.y + 8f, 16f, 16f);
                 if (Ic("search") != null) IcDraw(msrIcon, "search", WxInk);
@@ -917,8 +968,7 @@ namespace ParaAIChat
             {
                 // 现代悬浮圆角胶囊底栏
                 Rect dock = new Rect(px + 12f, ty + 4f, pw - 24f, tabH - 16f);
-                ApFill(new Rect(dock.x - 1f, dock.y - 1f, dock.width + 2f, dock.height + 2f), 19f, WxLine);
-                ApFill(dock, 18f, WxFloat);
+                ApStrokeBox(dock, 18f, WxFloat, WxLine);
                 float cw2 = (dock.width - 12f) / 4f;
                 const float ico2 = 20f;
                 for (int i = 0; i < 4; i++)
@@ -997,7 +1047,7 @@ namespace ParaAIChat
         {
             GUI.color = WxCard;
             GUI.DrawTexture(r, Texture2D.whiteTexture);
-            // 0.6px 的分隔线在 UI 缩放后会落到像素缝里，有的行整条消失（王勉立那行就是这样）。
+            // 0.6px 的分隔线在 UI 缩放后会落到像素缝里，有的行整条消失。
             // 固定 1px、并对齐到整数 y，行行都在。
             GUI.color = WxLine;
             float ly = Mathf.Round(r.y + r.height - 1f);
@@ -1015,27 +1065,70 @@ namespace ParaAIChat
             GUI.color = Color.white;
         }
 
+        // 绘制头像贴图：支持方形自定义头像与游戏原生竖版半身像（自动以顶部正方形裁切居中头部 + 柔和背景底色，绝不拉伸或露白边）
+        private void DrawAvatarTexFitted(Rect r, Texture2D tex, AssetCharacter c, bool dead, bool circle)
+        {
+            if (tex == null) return;
+            Color old = GUI.color;
+            // 游戏原生人物缩略图是竖版透明底半身像（如 292×372）：先铺一层低饱和柔和底色，再取顶部正方形裁出清晰头部
+            bool isTallPortrait = tex.height > tex.width + 4;
+            if (isTallPortrait)
+            {
+                Color baseTint = dead
+                    ? new Color(0.62f, 0.63f, 0.65f, 1f)
+                    : ((c != null) ? ColorFromName(c) : new Color(0.42f, 0.52f, 0.66f, 1f));
+                Color softBg = darkMode
+                    ? Color.Lerp(new Color(0.18f, 0.19f, 0.22f, 1f), baseTint, 0.35f)
+                    : Color.Lerp(Color.white, baseTint, 0.32f);
+                softBg.a = old.a;
+                if (circle) ApFill(r, r.width * 0.5f, softBg);
+                else
+                {
+                    GUI.color = softBg;
+                    GUI.DrawTexture(r, Texture2D.whiteTexture);
+                }
+            }
+            GUI.color = dead ? new Color(0.55f, 0.55f, 0.57f, old.a * 0.78f) : old;
+            if (isTallPortrait)
+            {
+                float uvH = Mathf.Clamp((float)tex.width / (float)tex.height, 0.2f, 1f);
+                // 略微向下偏 3% 留出头顶呼吸空间，避免切掉发顶
+                float uvY = Mathf.Clamp(1f - uvH - 0.02f, 0f, 1f - uvH);
+                GUI.DrawTextureWithTexCoords(r, tex, new Rect(0f, uvY, 1f, uvH), true);
+            }
+            else
+            {
+                GUI.DrawTexture(r, tex, ScaleMode.ScaleToFit);
+            }
+            GUI.color = old;
+        }
+
         private void WxAvatarCircle(Rect r, AssetCharacter c, Color corner)
         {
             BuildWxSkin();
-            bool dead = (c != null && IsCharDead(c));
-            Texture2D custom = (c != null) ? GetAvatarTexture(c) : GetMeAvatar();
+            AssetCharacter eff = (c != null) ? c : (HasBoundSelf ? GetBoundSelfChar() : null);
+            bool dead = (eff != null && IsCharDead(eff));
+            Texture2D custom = (eff != null) ? GetAvatarTexture(eff) : GetMeAvatar();
             Color old = GUI.color;
             if (custom != null)
             {
-                if (dead) GUI.color = new Color(0.52f, 0.52f, 0.54f, old.a * 0.72f);
-                GUI.DrawTexture(r, custom, ScaleMode.ScaleToFit);
-                GUI.color = corner;
-                if (wxCircleMask != null) GUI.DrawTexture(r, wxCircleMask);
-                GUI.color = old;
+                DrawAvatarTexFitted(r, custom, eff, dead, true);
+                // 自定义上传头像（LoadCircleTexture）本身已是透明圆图，无需再盖四角遮罩，彻底消除换底色/壁纸时露出方框；
+                // 仅游戏原生竖版缩略图（height > width）需要圆角遮罩修边
+                if (custom.height > custom.width + 4 && wxCircleMask != null)
+                {
+                    GUI.color = corner;
+                    GUI.DrawTexture(r, wxCircleMask);
+                    GUI.color = old;
+                }
             }
             else
             {
                 Color tint = dead
                     ? new Color(0.62f, 0.63f, 0.65f, 1f)
-                    : ((c != null) ? ColorFromName(c) : new Color(0.42f, 0.52f, 0.66f, 1f));
+                    : ((eff != null) ? ColorFromName(eff) : new Color(0.42f, 0.52f, 0.66f, 1f));
                 ApFill(r, r.width * 0.5f, tint);
-                string n = (c != null) ? NameOf(c) : MeName;
+                string n = (eff != null) ? NameOf(eff) : MeName;
                 Color oldTx = wxAvatarTx.normal.textColor;
                 wxAvatarTx.normal.textColor = dead ? new Color(1f, 1f, 1f, 0.85f) : Color.white;
                 GUI.Label(r, n.Length > 0 ? n.Substring(0, 1) : "?", wxAvatarTx);
@@ -1047,24 +1140,24 @@ namespace ParaAIChat
 
         private void WxAvatar(Rect r, AssetCharacter c, Color corner)
         {
-            bool dead = (c != null && IsCharDead(c));
-            // c 为空 = 自己：走「我的头像」那张（avatars\_me.png），没有才退回字母块
-            Texture2D custom = (c != null) ? GetAvatarTexture(c) : GetMeAvatar();
+            AssetCharacter eff = (c != null) ? c : (HasBoundSelf ? GetBoundSelfChar() : null);
+            bool dead = (eff != null && IsCharDead(eff));
+            // c 为空 = 自己：已绑定市民时直接走该市民头像，未绑定才走 avatars\_me.png
+            Texture2D custom = (eff != null) ? GetAvatarTexture(eff) : GetMeAvatar();
             Color old = GUI.color;
             if (custom != null)
             {
-                if (dead) GUI.color = new Color(0.52f, 0.52f, 0.54f, old.a * 0.72f);
-                GUI.DrawTexture(r, custom, ScaleMode.ScaleToFit);
+                DrawAvatarTexFitted(r, custom, eff, dead, false);
             }
             else
             {
                 Color tint = dead
                     ? new Color(0.62f, 0.63f, 0.65f, 1f)
-                    : ((c != null) ? ColorFromName(c) : new Color(0.42f, 0.52f, 0.66f, 1f));
+                    : ((eff != null) ? ColorFromName(eff) : new Color(0.42f, 0.52f, 0.66f, 1f));
                 GUI.color = new Color(tint.r, tint.g, tint.b, old.a);
                 GUI.DrawTexture(r, wxAvatarSq);
                 GUI.color = old;
-                string n = (c != null) ? NameOf(c) : MeName;
+                string n = (eff != null) ? NameOf(eff) : MeName;
                 GUI.Label(r, n.Length > 0 ? n.Substring(0, 1) : "?", wxAvatarTx);
             }
             // 四角盖成所在区域的底色 → 方形贴图变成真机那种圆角方头像
@@ -1156,9 +1249,8 @@ namespace ParaAIChat
             for (int i = 0; i < rooms.Count; i++)
             {
                 if (q.Length > 0 && rooms[i].name.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                // 存档里已经没有这个群的人了（换了家庭 / 角色被删），就别把旧群摆出来 ——
-                // 数据不删，换回旧档还能看到；只是当前这份存档不该显示它。
-                if (!GroupAliveInSave(rooms[i])) continue;
+                // 存档隔离 + 当前绑定市民过滤（A 建的群 B 不在里面，切到 B 不显示）
+                if (!GroupAliveInSave(rooms[i]) || !GroupVisibleToCurrentSelf(rooms[i])) continue;
                 string pv, tm;
                 float at = RoomPreview(rooms[i], out pv, out tm);
                 gshow.Add(rooms[i]);
@@ -1261,7 +1353,7 @@ namespace ParaAIChat
                 y += pitch;
             }
             // 提示必须画在滚动内容里（坐标是 canvas 的 y），画到 EndScrollView 之后
-            // 就会按屏幕坐标落到列表中间，把「李墨言」那行压住。
+            // 就会按屏幕坐标落到列表中间，把列表里某一行压住。
             if (gshow.Count == 0 && list.Count > 0 && !wxSearching)
             {
                 GUI.Label(new Rect(16f, y + 6f, canvas.width - 32f, 18f),

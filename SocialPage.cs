@@ -187,7 +187,7 @@ namespace ParaAIChat
         // 正在生成哪个群：生成期间不能拿旧文件覆盖内存，否则刚写的行会被吞
         private string gcBusyKey = "";
 
-        // 宽松匹配：完全相等，或一方包含另一方且长度够（"边黎" 与 "小黎" 不算包含）
+        // 宽松匹配：完全相等，或一方包含另一方且长度够（如"林青"与"小青"不算包含）
         private bool GcIsMemberName(string w)
         {
             if (string.IsNullOrEmpty(w)) return false;
@@ -329,7 +329,7 @@ namespace ParaAIChat
                 }
                 else if (gcPick.Count > 0 && !GcIsMemberName(w))
                 {
-                    // 只记一笔，不删：模型常把「边黎」写成「小黎」，
+                    // 只记一笔，不删：模型常把全名简写成昵称，
                     // 按名字硬删会把整段对话清空 —— 那比多出一条更糟。
                     Logger.LogInfo("[AICHAT] group chat: unknown speaker '" + w + "' (kept)");
                 }
@@ -1101,7 +1101,7 @@ namespace ParaAIChat
             catch (Exception e) { Logger.LogWarning("[AICHAT] save me: " + e.Message); }
         }
 
-        // 获取游戏底部栏当前选中的市民（如点击范承则立刻返回范承）
+        // 获取游戏底部栏当前选中的市民（如点击市民 A 则立刻返回市民 A）
         private AssetCharacter GetGameSelectedChar()
         {
             try
@@ -1117,11 +1117,16 @@ namespace ParaAIChat
             catch { return null; }
         }
 
-        // 绑定市民切换或解绑时立刻刷新关系网、私聊记录缓存与会话预览，确保各市民/未绑定 OC 视角通讯录与记录彻底隔离
+        // 绑定市民切换或解绑时立刻刷新关系网、私聊/群聊缓存与朋友圈封面，确保各市民/未绑定 OC 视角彻底隔离
         private void OnBoundSelfChanged()
         {
             wxConv.Clear();
             wxConvNext = 0f;
+            roomPrevCache.Clear();
+            roomCharCache.Clear();
+            roomSpeakerVisCache.Clear();
+            momentsCoverTried = false;
+            momentsCoverLoadedPath = "";
             memKeyLoaded = "";
             vecLastBlock = "";
             Refresh();
@@ -1137,6 +1142,24 @@ namespace ParaAIChat
                 else
                 {
                     LoadChat(chatWith);
+                }
+            }
+            if (page == 6)
+            {
+                GroupDef gd = GroupFind(roomId);
+                if (gd == null || !GroupVisibleToCurrentSelf(gd))
+                {
+                    roomId = "";
+                    page = 14;
+                }
+                else
+                {
+                    gcPick.Clear();
+                    for (int gi = 0; gi < gd.members.Count; gi++)
+                    {
+                        AssetCharacter gc = RoomCharOf(gd.members[gi]);
+                        if (gc != null && !IsBoundSelf(gc)) gcPick.Add(gc);
+                    }
                 }
             }
         }
@@ -1747,22 +1770,19 @@ namespace ParaAIChat
             Color glassIc = new Color(1f, 1f, 1f, 0.96f);
 
             Rect back = new Rect(cover.x + 12f, icY, icW, icW);
-            ApFill(new Rect(back.x - 1f, back.y - 1f, icW + 2f, icW + 2f), (icW + 2f) * 0.5f, glassRim);
-            ApFill(back, icW * 0.5f, glassBg);
+            ApStrokeBox(back, icW * 0.5f, glassBg, glassRim);
             IcDraw(new Rect(back.x + (icW - icSz) * 0.5f - 0.5f, back.y + (icW - icSz) * 0.5f, icSz, icSz), "chevron-left", glassIc);
             if (GUI.Button(back, GUIContent.none, GUIStyle.none)) { page = 14; momentSel = -1; }
 
             Rect rb = new Rect(icRight - icW * 2f - icGap, icY, icW, icW);
-            ApFill(new Rect(rb.x - 1f, rb.y - 1f, icW + 2f, icW + 2f), (icW + 2f) * 0.5f, glassRim);
-            ApFill(rb, icW * 0.5f, glassBg);
+            ApStrokeBox(rb, icW * 0.5f, glassBg, glassRim);
             IcDraw(new Rect(rb.x + (icW - icSz) * 0.5f, rb.y + (icW - icSz) * 0.5f, icSz, icSz), "refresh-cw",
                    momentsBusy ? new Color(1f, 1f, 1f, 0.45f) : glassIc);
             if (!momentsCoverSheet && !momentsBusy && GUI.Button(rb, GUIContent.none, GUIStyle.none))
                 RefreshMoments();
 
             Rect camR = new Rect(icRight - icW, icY, icW, icW);
-            ApFill(new Rect(camR.x - 1f, camR.y - 1f, icW + 2f, icW + 2f), (icW + 2f) * 0.5f, glassRim);
-            ApFill(camR, icW * 0.5f, glassBg);
+            ApStrokeBox(camR, icW * 0.5f, glassBg, glassRim);
             IcDraw(new Rect(camR.x + (icW - icSz) * 0.5f, camR.y + (icW - icSz) * 0.5f, icSz, icSz), "camera", glassIc);
             if (!momentsCoverSheet && GUI.Button(camR, GUIContent.none, GUIStyle.none))
             {
@@ -1781,8 +1801,8 @@ namespace ParaAIChat
                 wxCoverName.fontStyle = FontStyle.Bold;
             }
             float avS = 52f;
-            Rect meAvR = new Rect(cover.x + cover.width - 14f - avS,
-                                  cover.y + coverH - 34f, avS, avS);
+            Rect meAvR = ApSnapRect(new Rect(cover.x + cover.width - 14f - avS,
+                                             cover.y + coverH - 34f, avS, avS));
             Rect nameR = new Rect(cover.x + 16f, cover.y + coverH - 32f,
                                   meAvR.x - cover.x - 28f, 26f);
 
@@ -1794,9 +1814,19 @@ namespace ParaAIChat
             GUI.Label(nameR, MeName, wxCoverName);
             wxCoverName.normal.textColor = oldNameC;
 
-            // 3px 页面底色厚外环把头像从同色封面里清晰“抠”出来
-            ApFill(new Rect(meAvR.x - 3f, meAvR.y - 3f, avS + 6f, avS + 6f), (avS + 6f) * 0.5f, WxBg);
-            DrawWxAvatar(meAvR, null, MeName);
+            // 外环按当前缩放取整物理像素（halo * sc 为精确整数），避免 1.2× 缩放半像素偏移；绑定市民后自动跟随头像
+            float sCur = Mathf.Max(0.6f, sc);
+            float halo = Mathf.Round(3f * sCur) / sCur;
+            Rect haloR = new Rect(meAvR.x - halo, meAvR.y - halo, meAvR.width + halo * 2f, meAvR.height + halo * 2f);
+            Texture2D haloT = ApRound(haloR.width, haloR.height, haloR.width * 0.5f);
+            if (haloT != null)
+            {
+                Color oH = GUI.color;
+                GUI.color = new Color(WxBg.r * oH.r, WxBg.g * oH.g, WxBg.b * oH.b, WxBg.a * oH.a);
+                GUI.DrawTexture(haloR, haloT);
+                GUI.color = oH;
+            }
+            DrawWxAvatar(meAvR, HasBoundSelf ? GetBoundSelfChar() : null, MeName);
 
             // 点封面空白处换封面；点头像或名字进「我的账号」，两者不重叠
             Rect meHit = new Rect(meAvR.x - 96f, meAvR.y - 4f, avS + 100f, avS + 8f);
@@ -1821,8 +1851,8 @@ namespace ParaAIChat
                 Color pillBg = MomentsPhotoOn
                     ? new Color(WxAcc.r, WxAcc.g, WxAcc.b, darkMode ? 0.18f : 0.11f)
                     : WxFloat;
-                if (!MomentsPhotoOn) ApFill(new Rect(phR.x - 1f, phR.y - 1f, phR.width + 2f, phR.height + 2f), 13f, WxLine);
-                ApFill(phR, 12f, pillBg);
+                if (!MomentsPhotoOn) ApStrokeBox(phR, 12f, pillBg, WxLine);
+                else ApFill(phR, 12f, pillBg);
             }
             ApFill(new Rect(phR.x + 10f, phR.y + 9.5f, 5f, 5f), 2.5f, dot);
             GUI.Label(new Rect(phR.x + 20f, phR.y, phR.width - 24f, 24f),
@@ -1987,6 +2017,20 @@ namespace ParaAIChat
                 float scale = W / Mathf.Max(1f, w);                       // 约 2
                 float r = Mathf.Min(14f * scale, Mathf.Min(W, H) * 0.28f);
                 float aa = Mathf.Max(1f, 1.1f * scale);                   // 抗锯齿宽度跟着分辨率走
+                // 严格按原图比例居中裁切（Cover），彻底杜绝竖图/方图被硬拉变形
+                float srcAr = (float)src.width / (float)src.height;
+                float dstAr = (float)W / (float)H;
+                float uScale = 1f, vScale = 1f, uOff = 0f, vOff = 0f;
+                if (srcAr > dstAr)
+                {
+                    uScale = dstAr / srcAr;
+                    uOff = (1f - uScale) * 0.5f;
+                }
+                else if (srcAr < dstAr)
+                {
+                    vScale = srcAr / dstAr;
+                    vOff = (1f - vScale) * 0.5f;
+                }
                 for (int y = 0; y < H; y++)
                 for (int x = 0; x < W; x++)
                 {
@@ -1998,7 +2042,9 @@ namespace ParaAIChat
                         float dist = Mathf.Sqrt(qx * qx + qy * qy);
                         a = Mathf.Clamp01((r - dist) / aa);
                     }
-                    Color c = src.GetPixelBilinear((x + 0.5f) / W, (y + 0.5f) / H);
+                    float u = uOff + ((x + 0.5f) / W) * uScale;
+                    float v = vOff + ((y + 0.5f) / H) * vScale;
+                    Color c = src.GetPixelBilinear(u, v);
                     c.a *= a;
                     t.SetPixel(x, y, c);
                 }
@@ -2027,8 +2073,21 @@ namespace ParaAIChat
             {
                 Texture2D im = MomentImage(m.img);
                 float ar = (im != null && im.height > 0) ? (float)im.width / im.height : 1.33f;
-                imgW = Mathf.Min(cr, MP_IMG_MAXW);
-                imgH = Mathf.Clamp(imgW / Mathf.Max(0.6f, ar), 60f, MP_IMG_MAXH);
+                float maxW = Mathf.Min(cr, MP_IMG_MAXW);
+                float maxH = MP_IMG_MAXH;
+                // 按原图长宽比自适应（横图按宽、方图/竖图按高收窄），永不压扁拉宽
+                if (ar >= 1f)
+                {
+                    imgW = maxW;
+                    imgH = imgW / ar;
+                    if (imgH > maxH) { imgH = maxH; imgW = imgH * ar; }
+                    if (imgH < 60f) imgH = 60f;
+                }
+                else
+                {
+                    imgH = Mathf.Min(maxH, maxW / Mathf.Max(0.45f, ar));
+                    imgW = Mathf.Clamp(imgH * ar, 72f, maxW);
+                }
             }
 
             bool hasLike = !string.IsNullOrEmpty(m.likes);
@@ -2145,10 +2204,9 @@ namespace ParaAIChat
             MomentMetrics(m, row.width, out textH, out imgW, out imgH,
                           out likeH, out commentsH, out total);
 
-            // 卡片：常规 1px 细腻描边 + 卡片色，选中时描边换主题色
+            // 卡片：统一单张 2× SDF 内描边，选中时描边换主题色，永不裁边
             Color cardEdge = sel ? new Color(WxAcc.r, WxAcc.g, WxAcc.b, 0.65f) : WxLine;
-            ApFill(new Rect(row.x - 1f, row.y - 1f, row.width + 2f, row.height + 2f), MP_RADIUS + 1f, cardEdge);
-            ApFill(row, MP_RADIUS, WxFloat);
+            ApStrokeBox(row, MP_RADIUS, WxFloat, cardEdge);
 
             float x = row.x + MP_PAD;
             float cx = x + MP_AV + MP_GAP;
@@ -2266,32 +2324,68 @@ namespace ParaAIChat
         // 圆角方块头像：和微信一样的观感（自定义图没法裁圆角，就缩进 2px 叠上去）
         private void DrawWxAvatar(Rect r, AssetCharacter c, string nameIfNull)
         {
-            // c 为 null 的两处：朋友圈横幅上的「我」、以及没在当前存档里的发言者。
-            // 前者以前一律画首字母 —— 换了头像朋友圈也不变，就是这个原因。
-            Texture2D custom = (c != null) ? GetAvatarTexture(c)
-                : ((nameIfNull == MeName) ? GetMeAvatar() : null);
+            Rect sr = ApSnapRect(r);
+            // c 为 null 且代表当前玩家时，若已绑定市民则直接映射该市民，避免顶着未绑定时的默认头像
+            AssetCharacter eff = c;
+            if (eff == null && nameIfNull == MeName && HasBoundSelf)
+                eff = GetBoundSelfChar();
+            Texture2D custom = null;
+            if (eff != null) custom = GetAvatarTexture(eff);
+            else if (!string.IsNullOrEmpty(nameIfNull))
+            {
+                if (!meLoaded && string.IsNullOrEmpty(meName)) LoadMe();
+                string wn = nameIfNull.Trim();
+                if (wn == MeName) custom = GetMeAvatar();
+                else if (string.Equals(wn, "我", StringComparison.OrdinalIgnoreCase)
+                    || (!string.IsNullOrEmpty(meName) && string.Equals(wn, meName.Trim(), StringComparison.OrdinalIgnoreCase)))
+                    custom = GetUnboundMeAvatar();
+            }
             if (custom != null)
             {
-                // 主题适配细圆环（深色模式下不再刺眼纯白，且严格同心居中）
+                // 头像与空心细圆环绘制在完全同一个 Rect sr 上，任意缩放比例下圆心 100% 重合绝不偏歪！
+                DrawAvatarTexFitted(sr, custom, eff, false, true);
                 Color ringC = (uiSkin >= 1) ? WxLine : (darkMode ? WxLine : Color.white);
-                ApFill(r, r.width * 0.5f, ringC);
-                Rect inner = new Rect(r.x + 1.5f, r.y + 1.5f, r.width - 3f, r.height - 3f);
-                GUI.DrawTexture(inner, custom, ScaleMode.ScaleAndCrop);
+                ApStrokeBox(sr, sr.width * 0.5f, new Color(ringC.r, ringC.g, ringC.b, 0f), ringC);
                 return;
             }
-            Color tint = (c != null) ? ColorFromName(c)
+            Color tint = (eff != null) ? ColorFromName(eff)
                 : Color.HSVToRGB(Mathf.Repeat(0.58f, 1f), darkMode ? 0.32f : 0.36f, darkMode ? 0.90f : 0.94f);
-            ApFill(r, r.width * 0.5f, tint);
-            string n = (c != null) ? NameOf(c) : nameIfNull;
+            ApFill(sr, sr.width * 0.5f, tint);
+            string n = (eff != null) ? NameOf(eff) : nameIfNull;
             string ch = (!string.IsNullOrEmpty(n)) ? n.Substring(0, 1) : "?";
-            GUI.Label(r, ch, St(Mathf.RoundToInt(r.height * 0.38f), Color.white, TextAnchor.MiddleCenter, false));
+            GUI.Label(sr, ch, St(Mathf.RoundToInt(sr.height * 0.38f), Color.white, TextAnchor.MiddleCenter, false));
         }
 
         // 封面：一张 alpha 渐变贴图（白→透明）按主题色染色后拉伸铺满。
         // 一层层画色带怎么加细都会有接缝，看着像斑马线；贴图插值才是平滑的。
         private Texture2D momentsCoverTex;
+        private string momentsCoverLoadedPath = "";
+
+        private static string MomentsCoverSafeKey(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "default";
+            char[] inv = Path.GetInvalidFileNameChars();
+            StringBuilder sb = new StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char ch = raw[i];
+                bool bad = false;
+                for (int k = 0; k < inv.Length; k++) if (ch == inv[k]) { bad = true; break; }
+                if (!bad && ch != '/' && ch != '\\' && ch != ':') sb.Append(ch);
+                else sb.Append('_');
+            }
+            return sb.Length > 0 ? sb.ToString() : "default";
+        }
+
+        // 每位绑定市民各自独立的封面文件（moments_covers\<boundKey>.png），未绑定沿用全局 moments_cover.png
         private string MomentsCoverPath()
         {
+            if (HasBoundSelf && !string.IsNullOrEmpty(meBoundKey))
+            {
+                string dir = Path.Combine(DataRoot, "moments_covers");
+                try { if (!Directory.Exists(dir)) Directory.CreateDirectory(dir); } catch { }
+                return Path.Combine(dir, MomentsCoverSafeKey(meBoundKey) + ".png");
+            }
             return Path.Combine(DataRoot, "moments_cover.png");
         }
 
@@ -2311,9 +2405,10 @@ namespace ParaAIChat
             if (momentsCoverImg != null) { try { Destroy(momentsCoverImg); } catch { } }
             momentsCoverImg = null;
             momentsCoverTried = true;
+            string p = MomentsCoverPath();
+            momentsCoverLoadedPath = p;
             try
             {
-                string p = MomentsCoverPath();
                 if (!File.Exists(p)) return;
                 byte[] b = File.ReadAllBytes(p);
                 Texture2D t = new Texture2D(2, 2, TextureFormat.RGB24, false);
@@ -2472,6 +2567,7 @@ namespace ParaAIChat
             Moment m = new Moment();
             m.author = MeName;
             m.text = txt;
+            m.at = NowSec();
             if (!string.IsNullOrEmpty(moComposeImg)) m.img = moComposeImg;
 
             moments.Insert(0, m);
@@ -2673,7 +2769,9 @@ namespace ParaAIChat
 
         private void DrawMomentsCover(Rect r)
         {
-            if (!momentsCoverTried) MomentsCoverReload();
+            string wantP = MomentsCoverPath();
+            if (!momentsCoverTried || !string.Equals(momentsCoverLoadedPath, wantP, StringComparison.OrdinalIgnoreCase))
+                MomentsCoverReload();
             Color old = GUI.color;
             GUI.color = Color.white;
             GUI.DrawTexture(r, CoverComposed(r.width, r.height), ScaleMode.StretchToFill);
@@ -2720,8 +2818,10 @@ namespace ParaAIChat
             GUI.DrawTexture(box, tCard);
             if (sArea == null) BuildDataStyles();
             sArea.normal.textColor = th.Text;
-            meBio = GUI.TextArea(new Rect(box.x + 10f, box.y + 8f, box.width - 20f, box.height - 16f),
-                meBio == null ? "" : meBio, 600, sArea);
+            string curBioLeg = GetEditableMeBio();
+            string newBioLeg = GUI.TextArea(new Rect(box.x + 10f, box.y + 8f, box.width - 20f, box.height - 16f),
+                curBioLeg, 600, sArea);
+            if (newBioLeg != curBioLeg) SetEditableMeBio(newBioLeg);
 
             float by = PanelRect.y + H - 56f;
             GuiButton(new Rect(px, by, pw, 44f), "保存", true, delegate { SaveMe(); momentsErr = "已保存"; });

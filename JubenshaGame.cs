@@ -2920,8 +2920,7 @@ namespace ParaAIChat
                         string optTxt = curQ.options[oi];
                         float ox = c * (cellW + gridGap);
                         Rect or = new Rect(ox, qy, cellW, rowH);
-                        ApFill(new Rect(or.x - 1f, or.y - 1f, or.width + 2f, or.height + 2f), 13f, WxLine);
-                        ApFill(or, 12f, WxFloat);
+                        ApStrokeBox(or, 12f, WxFloat, WxLine);
                         GUI.Label(new Rect(ox + 14f, qy + 8f, cellW - 28f, rowH - 16f), optTxt, optSt);
                         if (GUI.Button(or, GUIContent.none, GUIStyle.none))
                         {
@@ -2938,8 +2937,7 @@ namespace ParaAIChat
                 {
                     string optTxt = curQ.options[i];
                     Rect or = new Rect(0f, qy, cw, optHs[i]);
-                    ApFill(new Rect(or.x - 1f, or.y - 1f, or.width + 2f, or.height + 2f), 13f, WxLine);
-                    ApFill(or, 12f, WxFloat);
+                    ApStrokeBox(or, 12f, WxFloat, WxLine);
                     GUI.Label(new Rect(14f, qy + 6f, cw - 28f, optHs[i] - 12f), optTxt, optSt);
                     if (GUI.Button(or, GUIContent.none, GUIStyle.none))
                     {
@@ -3246,8 +3244,7 @@ namespace ParaAIChat
                     string k = FileKeyOf(c);
                     bool on = jbSelectedKeys.Contains(k);
                     Rect rr = new Rect(0f, y, cw, 42f);
-                    ApFill(new Rect(rr.x - 1f, rr.y - 1f, rr.width + 2f, rr.height + 2f), 13f, WxLine);
-                    ApFill(rr, 12f, WxFloat);
+                    ApStrokeBox(rr, 12f, WxFloat, WxLine);
                     WxAvatarCircle(new Rect(10f, y + 6f, 30f, 30f), c, WxFloat);
                     GUI.Label(new Rect(48f, y, cw - 88f, 42f), NameOf(c), apBody);
                     ApiRadio(rr, on, WxFloat);
@@ -3289,8 +3286,7 @@ namespace ParaAIChat
                 {
                     JbScript sc = builtins[i];
                     Rect rr = new Rect(0f, y, cw, 54f);
-                    ApFill(new Rect(rr.x - 1f, rr.y - 1f, rr.width + 2f, rr.height + 2f), 13f, WxLine);
-                    ApFill(rr, 12f, WxFloat);
+                    ApStrokeBox(rr, 12f, WxFloat, WxLine);
                     GUI.Label(new Rect(12f, y + 7f, cw - 76f, 18f), sc.title, St(13, WxInk, TextAnchor.MiddleLeft, true));
                     GUI.Label(new Rect(cw - 66f, y + 8f, 54f, 16f), sc.style, St(9, WxAcc, TextAnchor.MiddleRight, true));
                     GUI.Label(new Rect(12f, y + 29f, cw - 24f, 16f), WxClip(sc.intro, isTab ? 32 : 22), apSub);
@@ -3330,8 +3326,7 @@ namespace ParaAIChat
                     {
                         JbScript sc = jbCustomScripts[i];
                         Rect rr = new Rect(0f, y, cw, 52f);
-                        ApFill(new Rect(rr.x - 1f, rr.y - 1f, rr.width + 2f, rr.height + 2f), 13f, WxLine);
-                        ApFill(rr, 12f, WxFloat);
+                        ApStrokeBox(rr, 12f, WxFloat, WxLine);
                         GUI.Label(new Rect(12f, y + 7f, cw - 76f, 18f), sc.title, St(13, WxInk, TextAnchor.MiddleLeft, true));
                         GUI.Label(new Rect(cw - 66f, y + 8f, 54f, 16f), sc.style, St(9, new Color(0.88f, 0.52f, 0.16f, 1f), TextAnchor.MiddleRight, true));
                         GUI.Label(new Rect(12f, y + 28f, cw - 24f, 16f), WxClip(sc.intro, isTab ? 32 : 22), apSub);

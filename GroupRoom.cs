@@ -35,6 +35,8 @@ namespace ParaAIChat
             public int mode = 0;            // 发言策略：0 自然 / 1 轮流 / 2 手动
             public int cardMode = 0;        // 人设注入：0 全员完整 / 1 只给要接话的人完整（省 token、防串味）
             public string saveGuid = "";    // 所属存档 GUID（隔离跨档群聊，防止 A 档的群混进 B 档）
+            public string ownerKey = "";    // 建群时绑定市民的 FileKey（空 = 未绑定或旧版历史群）
+            public string ownerName = "";   // 建群时绑定市民名字
         }
 
         private List<GroupDef> rooms = null;                 // null = 还没读过盘
@@ -118,6 +120,8 @@ namespace ParaAIChat
                     if (g.id.Length > 0)
                     {
                         g.saveGuid = (a[i]["saveGuid"] == null) ? "" : (string)a[i]["saveGuid"];
+                        g.ownerKey = (a[i]["ownerKey"] == null) ? "" : (string)a[i]["ownerKey"];
+                        g.ownerName = (a[i]["ownerName"] == null) ? "" : (string)a[i]["ownerName"];
                         rooms.Add(g);
                     }
                 }
@@ -147,6 +151,8 @@ namespace ParaAIChat
                     g["mode"] = rooms[i].mode;
                     g["cardMode"] = rooms[i].cardMode;
                     if (!string.IsNullOrEmpty(rooms[i].saveGuid)) g["saveGuid"] = rooms[i].saveGuid;
+                    if (!string.IsNullOrEmpty(rooms[i].ownerKey)) g["ownerKey"] = rooms[i].ownerKey;
+                    if (!string.IsNullOrEmpty(rooms[i].ownerName)) g["ownerName"] = rooms[i].ownerName;
                     JArray ms = new JArray();
                     for (int k = 0; k < rooms[i].members.Count; k++) ms.Add(rooms[i].members[k]);
                     g["members"] = ms;
@@ -176,6 +182,13 @@ namespace ParaAIChat
             g.id = "g" + DateTime.Now.ToString("yyMMddHHmmss") + UnityEngine.Random.Range(10, 99);
             g.name = string.IsNullOrEmpty(name) || name.Trim().Length == 0 ? RoomAutoName(ms) : name.Trim();
             if (ms != null) for (int i = 0; i < ms.Count; i++) if (!g.members.Contains(ms[i])) g.members.Add(ms[i]);
+            if (HasBoundSelf)
+            {
+                g.ownerKey = meBoundKey ?? "";
+                g.ownerName = meBoundName ?? "";
+                if (!string.IsNullOrEmpty(g.ownerName) && !g.members.Contains(g.ownerName))
+                    g.members.Add(g.ownerName);
+            }
             g.created = RoomNow();
             g.topic = "";
             try
@@ -226,6 +239,9 @@ namespace ParaAIChat
 
         private string RoomMe()
         {
+            // 已绑定游戏内市民时，发出的群消息署名必须是当前扮演市民的原名，
+            // 这样切换到其他群成员视角时，这条消息才能精准落到左边并显示该市民的头像和名字！
+            if (HasBoundSelf && !string.IsNullOrEmpty(meBoundName)) return meBoundName;
             if (!string.IsNullOrEmpty(meName)) return meName;
             try
             {
@@ -245,6 +261,73 @@ namespace ParaAIChat
         // 缓存一下：群里 200 行消息每帧都要按名字找人，直接遍历成员列表会白跑几千次比较。
         private readonly Dictionary<string, AssetCharacter> roomCharCache = new Dictionary<string, AssetCharacter>();
 
+        private readonly Dictionary<string, bool> roomSpeakerVisCache = new Dictionary<string, bool>();
+
+        // 群聊按当前绑定市民隔离：A 建的群（B 不在里面），切到 B 不显示；
+        // 未绑定 OC 号同样与市民私建群隔离，只显示未绑定时建的群（ownerKey 为空），防止魂穿！
+        private bool GroupVisibleToCurrentSelf(GroupDef g)
+        {
+            if (g == null) return false;
+            if (!HasBoundSelf) return string.IsNullOrEmpty(g.ownerKey);
+
+            string selfKey = (meBoundKey ?? "").Trim();
+            string selfName = (meBoundName ?? "").Trim();
+            string selfNick = (meBoundNick ?? "").Trim();
+
+            if (!string.IsNullOrEmpty(g.ownerKey) && !string.IsNullOrEmpty(selfKey)
+                && string.Equals(g.ownerKey, selfKey, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (!string.IsNullOrEmpty(g.ownerName) && !string.IsNullOrEmpty(selfName)
+                && string.Equals(g.ownerName.Trim(), selfName, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (g.members != null && !string.IsNullOrEmpty(selfName))
+            {
+                for (int i = 0; i < g.members.Count; i++)
+                {
+                    string m = (g.members[i] ?? "").Trim();
+                    if (string.Equals(m, selfName, StringComparison.OrdinalIgnoreCase)) return true;
+                    if (!string.IsNullOrEmpty(selfNick) && string.Equals(m, selfNick, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            }
+
+            // 兼容旧版未写 ownerKey 的历史群：若该市民在聊天记录里发过言，则视作群成员
+            if (string.IsNullOrEmpty(g.ownerKey) && !string.IsNullOrEmpty(selfName))
+            {
+                string ck = g.id + "|" + selfKey;
+                bool hit;
+                if (roomSpeakerVisCache.TryGetValue(ck, out hit)) return hit;
+                hit = false;
+                try
+                {
+                    string p = Path.Combine(ChatDir, "g_" + g.id + ".json");
+                    if (File.Exists(p))
+                    {
+                        JObject o = JObject.Parse(File.ReadAllText(p, Encoding.UTF8));
+                        JArray arr = o["lines"] as JArray;
+                        if (arr != null)
+                        {
+                            for (int i = 0; i < arr.Count; i++)
+                            {
+                                string who = (arr[i]["who"] == null) ? "" : ((string)arr[i]["who"]).Trim();
+                                if (string.Equals(who, selfName, StringComparison.OrdinalIgnoreCase)
+                                    || (!string.IsNullOrEmpty(selfNick) && string.Equals(who, selfNick, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    hit = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+                roomSpeakerVisCache[ck] = hit;
+                return hit;
+            }
+
+            return false;
+        }
+
         private AssetCharacter RoomCharOf(string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
@@ -253,6 +336,19 @@ namespace ParaAIChat
             hit = null;
             for (int i = 0; i < members.Count; i++)
                 if (string.Equals(NameOf(members[i]), name, StringComparison.OrdinalIgnoreCase)) { hit = members[i]; break; }
+            if (hit == null)
+            {
+                try
+                {
+                    List<AssetCharacter> all = CharacterManager.Instance != null ? CharacterManager.Instance.Characters : null;
+                    if (all != null)
+                    {
+                        for (int i = 0; i < all.Count; i++)
+                            if (all[i] != null && string.Equals(NameOf(all[i]), name, StringComparison.OrdinalIgnoreCase)) { hit = all[i]; break; }
+                    }
+                }
+                catch { }
+            }
             roomCharCache[name] = hit;
             return hit;
         }
@@ -403,9 +499,9 @@ namespace ParaAIChat
         private void GcRegenerateLast()
         {
             if (roomBusy || gcBusy || gcLines.Count == 0) return;
-            if (gcLines[gcLines.Count - 1].mine) { gcLineMenu = -1; return; }
+            if (GcLineIsMine(gcLines[gcLines.Count - 1])) { gcLineMenu = -1; return; }
             int removed = 0;
-            while (gcLines.Count > 0 && !gcLines[gcLines.Count - 1].mine && removed < 6)
+            while (gcLines.Count > 0 && !GcLineIsMine(gcLines[gcLines.Count - 1]) && removed < 6)
             {
                 gcLines.RemoveAt(gcLines.Count - 1);
                 removed++;
@@ -417,7 +513,7 @@ namespace ParaAIChat
 
             string lastMine = "";
             for (int i = gcLines.Count - 1; i >= 0; i--)
-                if (gcLines[i].mine) { lastMine = gcLines[i].text; break; }
+                if (GcLineIsMine(gcLines[i])) { lastMine = gcLines[i].text; break; }
 
             roomBusy = true;
             gcBusyKey = GcKey();
@@ -428,11 +524,11 @@ namespace ParaAIChat
         {
             if (idx < 0 || idx >= gcLines.Count) return false;
             if (idx == gcLineMenu) return true;
-            return idx == gcLines.Count - 1 && !gcLines[idx].mine && !roomBusy && !gcBusy;
+            return idx == gcLines.Count - 1 && !GcLineIsMine(gcLines[idx]) && !roomBusy && !gcBusy;
         }
 
         // 绑定市民模式（含跟随当前选中市民）下，按发言人名字动态判定该气泡归左还是归右：
-        // 切到范承时，群里以前范承发的消息自动挪到右边（本人视角），其他人发的消息自动挪到左边！
+        // 切到市民 A 时，群里以前 A 发的消息自动挪到右边（本人视角），其他人发的消息自动挪到左边！
         private bool GcLineIsMine(GcLine l)
         {
             if (l == null) return false;
@@ -444,6 +540,13 @@ namespace ParaAIChat
                 if (!string.IsNullOrEmpty(meBoundNick) && string.Equals(w, meBoundNick.Trim(), StringComparison.OrdinalIgnoreCase))
                     return true;
                 return false;
+            }
+            if (!HasBoundSelf && !string.IsNullOrEmpty(l.who))
+            {
+                string w = l.who.Trim();
+                if (string.Equals(w, "我", StringComparison.OrdinalIgnoreCase)) return true;
+                if (!string.IsNullOrEmpty(meName) && string.Equals(w, meName.Trim(), StringComparison.OrdinalIgnoreCase)) return true;
+                if (RoomCharOf(w) != null) return false;
             }
             return l.mine;
         }
@@ -627,6 +730,23 @@ namespace ParaAIChat
                         ApFill(trPill, 8f, darkMode ? new Color(1f, 1f, 1f, 0.08f) : new Color(0f, 0f, 0f, 0.05f));
                         GUI.Label(trPill, vExp ? "收起字" : "转文字", St(9, WxSub, TextAnchor.MiddleCenter, false));
                         if (GUI.Button(trPill, GUIContent.none, GUIStyle.none)) { if (vExp) voiceGroupExpandedIdx.Remove(i); else voiceGroupExpandedIdx.Add(i); }
+                        if (vf == "__ERR__" && !string.IsNullOrEmpty(vtr) && VoiceReady())
+                        {
+                            AssetCharacter vActor = RoomCharOf(l.who);
+                            if (vActor != null)
+                            {
+                                Rect retryBtn = new Rect(trPill.x - 24f, trPill.y - 3f, 22f, 22f);
+                                bool rHov = retryBtn.Contains(Event.current.mousePosition);
+                                if (rHov) ApFill(retryBtn, 11f, darkMode ? new Color(1f, 1f, 1f, 0.10f) : new Color(0f, 0f, 0f, 0.06f));
+                                IcDraw(new Rect(retryBtn.x + 5f, retryBtn.y + 5f, 12f, 12f), "refresh-cw", rHov ? WxInk : WxSub);
+                                if (GUI.Button(retryBtn, GUIContent.none, GUIStyle.none))
+                                {
+                                    l.text = EncodeVoiceMsg("__GEN__", 0, vtr);
+                                    SaveGroupChat(roomId);
+                                    VoiceTriggerForGroupLine(vActor, l, vtr, roomId);
+                                }
+                            }
+                        }
                         y += 20f;
                         if (vExp && !string.IsNullOrEmpty(vtr))
                         {
@@ -649,13 +769,7 @@ namespace ParaAIChat
                 else
                 {
                     AssetCharacter who = RoomCharOf(l.who);
-                    if (who != null) DrawAvatar(new Rect(6f, y, 26f, 26f), who);
-                    else
-                    {
-                        ApFill(new Rect(6f, y, 26f, 26f), 7f, WxFloat);
-                        GUI.Label(new Rect(6f, y + 5f, 26f, 16f),
-                                  string.IsNullOrEmpty(l.who) ? "?" : l.who.Substring(0, 1), rmTime);
-                    }
+                    DrawWxAvatar(new Rect(6f, y, 26f, 26f), who, l.who);
                     GUI.Label(new Rect(40f, y, pw - 50f, 12f), l.who, rmName);
                     Rect br = new Rect(40f, y + 14f, bw, bh);
                     if (isGrp) DrawGroupRedPacketBubble(br, l);
@@ -692,6 +806,19 @@ namespace ParaAIChat
                         ApFill(trPill, 8f, darkMode ? new Color(1f, 1f, 1f, 0.08f) : new Color(0f, 0f, 0f, 0.05f));
                         GUI.Label(trPill, vExp ? "收起字" : "转文字", St(9, WxSub, TextAnchor.MiddleCenter, false));
                         if (GUI.Button(trPill, GUIContent.none, GUIStyle.none)) { if (vExp) voiceGroupExpandedIdx.Remove(i); else voiceGroupExpandedIdx.Add(i); }
+                        if (vf == "__ERR__" && !string.IsNullOrEmpty(vtr) && VoiceReady() && who != null)
+                        {
+                            Rect retryBtn = new Rect(trPill.xMax + 4f, trPill.y - 3f, 22f, 22f);
+                            bool rHov = retryBtn.Contains(Event.current.mousePosition);
+                            if (rHov) ApFill(retryBtn, 11f, darkMode ? new Color(1f, 1f, 1f, 0.10f) : new Color(0f, 0f, 0f, 0.06f));
+                            IcDraw(new Rect(retryBtn.x + 5f, retryBtn.y + 5f, 12f, 12f), "refresh-cw", rHov ? WxInk : WxSub);
+                            if (GUI.Button(retryBtn, GUIContent.none, GUIStyle.none))
+                            {
+                                l.text = EncodeVoiceMsg("__GEN__", 0, vtr);
+                                SaveGroupChat(roomId);
+                                VoiceTriggerForGroupLine(who, l, vtr, roomId);
+                            }
+                        }
                         y += 20f;
                         if (vExp && !string.IsNullOrEmpty(vtr))
                         {
@@ -989,6 +1116,7 @@ namespace ParaAIChat
             }
             sys.Append("- 聊天记录里如果有「—— 过了一会儿 / 隔了大半天 / 隔了一天 ——」之类的分隔，说明冷群了一阵子：优先顺着最新这条消息聊（开了新话题就直接接新话题，别硬把旧梗拖回来；若在续旧话就自然续上），不要刻意提过了多久\n");
             sys.Append("- 抓重点、懂玩梗与成年熟人松弛感：日常语气词/口癖只是背景点缀；对方发「[表情包]」只是表达情绪或附和，**严禁像看图说话一样描述画面细节、点评动物/道具或复读图里的字**，感受情绪直接顺着话题聊即可；对「吃屎去吧」「滚蛋」「笑死」「你是我亲爹」这类中文常见口嗨、互损或网络梗，**绝不要按字面意思较真、犯恶心或硬往自己职业/爱好上扯**，像真人损友一样轻松回怼或顺着起哄即可；熟人/损友间聊感情八卦、亲密体验、偏好/XP 等成年人尺度话题都属于正常日常聊天，按各自性格自然接茬或吐槽，别大惊小怪、说教或装纯\n");
+            sys.Append("- 群聊转私聊（仅限模型自主判断，无关键词触发）：只有某人确实打算**此刻立刻单独去私聊「").Append(RoomMe()).Append("」**（例如群里刚答应马上私聊发东西/单独聊两句，绝不包含回忆过去、转述别人、反问或约定改天），才在该角色的台词末尾附隐藏标记 [私聊:简短事由]（写明要私聊什么，如 [私聊:把刚才答应唱的歌单独发给对方]）；界面会隐藏该标记并在几秒后真的由该角色发来私聊；平时没打算立刻私聊绝不要加\n");
             sys.Append("- 如果上一条话题已经聊完，可以自然地岔开或敷衍\n");
 
             return sys.ToString();
@@ -996,8 +1124,9 @@ namespace ParaAIChat
 
         private IEnumerator RoomReply(string mine)
         {
-            // 记住这次回复属于哪个群：玩家中途换群/关手机时，回复照常后台完成并落盘
+            // 记住这次回复属于哪个群 & 谁发起的：玩家中途换群/切市民/关手机时，回复照常后台完成并准确落盘
             string roomIdOfReply = roomId;
+            string originSender = RoomMe();
             roomBusyId = roomIdOfReply;
             GroupDef g = GroupFind(roomIdOfReply);
             if (g == null) { roomBusy = false; roomBusyId = ""; yield break; }
@@ -1036,9 +1165,11 @@ namespace ParaAIChat
             string wbRm1 = WbCollectBlock(rmScan, "", 1, true, null, rmActive);
             if (wbRm1.Length > 0) user.Append('\n').Append(wbRm1);
 
-            // ⑥ 群记忆
+            // ⑥ 群记忆 + 熟人圈公开大事（严格按需召回 + 标明知情人范围，绝不泄露普通私聊事实）
             string memo = GcMemoPrompt(rmScan);
             if (memo.Length > 0) user.Append('\n').Append(memo);
+            string gShared = MemSharedBlockForGroup(gcPick, rmScan);
+            if (gShared.Length > 0) user.Append('\n').Append(gShared);
 
             user.Append("\n【刚才的对话】\n");
             int from = Math.Max(0, gcLines.Count - 16);
@@ -1051,7 +1182,7 @@ namespace ParaAIChat
                 }
                 string lineTx = IsGroupRedPacket(gcLines[i].text)
                     ? GroupRedPacketToPromptText(gcLines[i].text)
-                    : ChatMessagePromptText(gcLines[i].text, gcLines[i].mine, i == gcLines.Count - 1);
+                    : ChatMessagePromptText(gcLines[i].text, GcLineIsMine(gcLines[i]), i == gcLines.Count - 1);
                 user.Append(gcLines[i].who).Append("：").Append(lineTx).Append('\n');
             }
 
@@ -1080,10 +1211,24 @@ namespace ParaAIChat
                 // 如果玩家手动点了「叫醒大家」且所有人都在睡，则兜底挑最健谈的一位迷糊回应
                 if (rolled.Count == 0 && !string.IsNullOrEmpty(bestName)) rolled.Add(bestName);
                 if (rolled.Count == 0 && sleepers.Count > 0) rolled.Add(sleepers[0]);
-                // 最多 3 人同轮发言，防止刷屏
+                // 最多 3 人同轮发言，防止刷屏；若超 3 人随机抽 3 位（保留被点名的人优先），避免低健谈度成员每次都被高健谈度挤掉一直哑火
                 if (rolled.Count > 3)
                 {
-                    rolled.Sort(delegate(string a, string b) { return TalkScore(b).CompareTo(TalkScore(a)); });
+                    for (int ri = rolled.Count - 1; ri > 0; ri--)
+                    {
+                        int rj = UnityEngine.Random.Range(0, ri + 1);
+                        string tmpR = rolled[ri]; rolled[ri] = rolled[rj]; rolled[rj] = tmpR;
+                    }
+                    // 被点名的始终排前面不被截掉
+                    if (!string.IsNullOrEmpty(mine))
+                    {
+                        rolled.Sort(delegate (string a, string b)
+                        {
+                            bool ma = mine.IndexOf(a, StringComparison.OrdinalIgnoreCase) >= 0;
+                            bool mb = mine.IndexOf(b, StringComparison.OrdinalIgnoreCase) >= 0;
+                            return mb.CompareTo(ma);
+                        });
+                    }
                     rolled = rolled.GetRange(0, 3);
                 }
 
@@ -1096,7 +1241,7 @@ namespace ParaAIChat
                 {
                     string last = "";
                     for (int i = gcLines.Count - 1; i >= 0; i--)
-                        if (!gcLines[i].mine && !string.IsNullOrEmpty(gcLines[i].who)) { last = gcLines[i].who; break; }
+                        if (!GcLineIsMine(gcLines[i]) && !string.IsNullOrEmpty(gcLines[i].who)) { last = gcLines[i].who; break; }
                     int li = -1;
                     for (int i = 0; i < gNow2.members.Count; i++)
                         if (string.Equals(gNow2.members[i], last, StringComparison.OrdinalIgnoreCase)) { li = i; break; }
@@ -1131,7 +1276,7 @@ namespace ParaAIChat
                     string ip = GetVisionImagePathForFile(Path.Combine(ChatImgDir(), gImgFn));
                     if (!string.IsNullOrEmpty(ip)) rt0.imagePath = ip;
                 }
-                else if (gcLines[gcLines.Count - 1].mine && TryParseSticker(lastTx, out gStkNm))
+                else if (GcLineIsMine(gcLines[gcLines.Count - 1]) && TryParseSticker(lastTx, out gStkNm))
                 {
                     string sp = GetStickerVisionImagePath(gStkNm);
                     if (!string.IsNullOrEmpty(sp)) rt0.imagePath = sp;
@@ -1153,10 +1298,24 @@ namespace ParaAIChat
 
             List<GcLine> rawFresh = RoomParseReplies(res);
             List<GcLine> fresh = new List<GcLine>();
+            AssetCharacter dmHandoffWho = null;
+            string dmHandoffReason = "";
             for (int i = 0; i < rawFresh.Count; i++)
             {
-                if (IsMeOrBoundName(rawFresh[i].who)) continue;
-                List<string> expanded = ExpandAiMediaTokens(rawFresh[i].text, true);
+                if (!string.IsNullOrEmpty(originSender) && string.Equals((rawFresh[i].who ?? "").Trim(), originSender.Trim(), StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string cleanedLine, dmHit;
+                bool hasDm = TryExtractGroupDmIntent(rawFresh[i].text, out cleanedLine, out dmHit);
+                if (hasDm && dmHandoffWho == null)
+                {
+                    AssetCharacter dmC = RoomCharOf(rawFresh[i].who);
+                    if (dmC != null && !IsBoundSelf(dmC) && !IsCharDead(dmC))
+                    {
+                        dmHandoffWho = dmC;
+                        dmHandoffReason = dmHit;
+                    }
+                }
+                List<string> expanded = ExpandAiMediaTokens(cleanedLine, true);
                 for (int k = 0; k < expanded.Count; k++)
                 {
                     GcLine nl = new GcLine();
@@ -1172,7 +1331,7 @@ namespace ParaAIChat
                 try
                 {
                     StringBuilder jb = new StringBuilder();
-                    jb.Append(RoomMe()).Append("：").Append(mine).Append('\n');
+                    jb.Append(originSender).Append("：").Append(mine).Append('\n');
                     for (int k = 0; k < fresh.Count; k++)
                         jb.Append(fresh[k].who).Append("：").Append(ChatMessagePromptText(fresh[k].text, false)).Append('\n');
                     FbJudgeGroupDialogue(gcPick, jb.ToString());
@@ -1222,6 +1381,19 @@ namespace ParaAIChat
                 if (!(open && page == 6 && roomId == roomIdOfReply)) WxUnreadAddKey("g_" + roomIdOfReply);
             }
 
+            // 群聊转私聊：纯由模型自主输出 [私聊:事由] 触发，几秒后立刻由该角色带着最近 8 条群聊上下文发起真实私聊！
+            if (dmHandoffWho != null)
+            {
+                StringBuilder gCtx = new StringBuilder();
+                int gFrom = Math.Max(0, gcLines.Count - 8);
+                for (int gi = gFrom; gi < gcLines.Count; gi++)
+                {
+                    if (gi > gFrom) gCtx.Append('\n');
+                    gCtx.Append(gcLines[gi].who).Append("：").Append(WxClip(ChatMessagePreviewText(gcLines[gi].text), 48));
+                }
+                StartCoroutine(ProactiveGroupHandoffCo(dmHandoffWho, dmHandoffReason, gCtx.ToString()));
+            }
+
             roomBusy = false;
             roomBusyId = "";
             gcBusyKey = "";
@@ -1247,6 +1419,30 @@ namespace ParaAIChat
                 WriteJsonAtomic(p, root.ToString());
             }
             catch (Exception e) { Logger.LogWarning("[AICHAT] append group disk: " + e.Message); }
+        }
+
+        // 提取群聊中的隐藏标记 [私聊:事由]（纯由模型按语境自主触发，不做关键词硬匹配，杜绝复杂场面误触）
+        private static bool TryExtractGroupDmIntent(string raw, out string cleaned, out string reason)
+        {
+            cleaned = raw ?? "";
+            reason = "";
+            if (string.IsNullOrEmpty(cleaned)) return false;
+
+            string[] heads = new string[] { "[私聊:", "[私聊：", "【私聊:", "【私聊：" };
+            for (int h = 0; h < heads.Length; h++)
+            {
+                int idx = cleaned.IndexOf(heads[h], StringComparison.OrdinalIgnoreCase);
+                if (idx < 0) continue;
+                int end = cleaned.IndexOf(heads[h][0] == '[' ? ']' : '】', idx + heads[h].Length);
+                if (end > idx)
+                {
+                    reason = cleaned.Substring(idx + heads[h].Length, end - (idx + heads[h].Length)).Trim();
+                    cleaned = (cleaned.Substring(0, idx) + cleaned.Substring(end + 1)).Trim();
+                    if (string.IsNullOrEmpty(reason)) reason = cleaned;
+                    return true;
+                }
+            }
+            return false;
         }
 
         private List<GcLine> RoomParseReplies(string res)
@@ -1408,7 +1604,11 @@ namespace ParaAIChat
                         JToken last = arr[arr.Count - 1];
                         string who = (last["who"] == null) ? "" : (string)last["who"];
                         string tx = (last["text"] == null) ? "" : (string)last["text"];
-                        bool mine = (last["mine"] != null) && (bool)last["mine"];
+                        bool mine = HasBoundSelf
+                            ? (!string.IsNullOrEmpty(who) && (
+                                (!string.IsNullOrEmpty(meBoundName) && string.Equals(who.Trim(), meBoundName.Trim(), StringComparison.OrdinalIgnoreCase))
+                                || (!string.IsNullOrEmpty(meBoundNick) && string.Equals(who.Trim(), meBoundNick.Trim(), StringComparison.OrdinalIgnoreCase))))
+                            : ((last["mine"] != null) && (bool)last["mine"]);
                         c.preview = (mine ? "我：" : (string.IsNullOrEmpty(who) ? "" : who + "：")) + ChatMessagePreviewText(tx);
                         long at = 0;
                         try { at = (last["at"] == null) ? 0L : (long)last["at"]; } catch { }
@@ -1445,7 +1645,7 @@ namespace ParaAIChat
             List<float> times = new List<float>();
             for (int i = 0; i < rooms.Count; i++)
             {
-                if (!GroupAliveInSave(rooms[i])) continue;
+                if (!GroupAliveInSave(rooms[i]) || !GroupVisibleToCurrentSelf(rooms[i])) continue;
                 string pv0, tm0;
                 float at = RoomPreview(rooms[i], out pv0, out tm0);
                 show.Add(rooms[i]);

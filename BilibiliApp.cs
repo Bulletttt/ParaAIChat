@@ -2206,9 +2206,8 @@ namespace ParaAIChat
                 }
                 if (biliProfShadowTex != null)
                     GUI.DrawTexture(new Rect(mr.x - shPad, mr.y - shPad + 4f, mw + shPad * 2f, mh + shPad * 2f), biliProfShadowTex);
-                ApFill(new Rect(mr.x - 1f, mr.y - 1f, mr.width + 2f, mr.height + 2f), 13f,
+                ApStrokeBox(mr, 12f, cardBg,
                     darkMode ? new Color(1f, 1f, 1f, 0.08f) : new Color(0f, 0f, 0f, 0.05f));
-                ApFill(mr, 12f, cardBg);
 
                 // 顶部跨界居中大圆形头像（刚好覆盖住原来的小头像！）
                 float bigD = 62f;
@@ -2405,9 +2404,8 @@ namespace ParaAIChat
             Rect vidR = new Rect(vx, vy, vidW, vidH);
 
             // 精致影院深黑圆角画面框
-            ApFill(new Rect(vidR.x - 1f, vidR.y - 1f, vidR.width + 2f, vidR.height + 2f), 15f,
+            ApStrokeBox(vidR, 14f, Color.black,
                 darkMode ? new Color(1f, 1f, 1f, 0.14f) : new Color(0f, 0f, 0f, 0.12f));
-            ApFill(vidR, 14f, Color.black);
             if (biliVp != null && biliRt != null && biliVp.isPrepared)
             {
                 GUI.DrawTexture(vidR, biliRt, ScaleMode.ScaleToFit);

@@ -540,9 +540,7 @@ namespace ParaAIChat
 
                 GUI.color = new Color(1f, 1f, 1f, alpha);
                 Rect card = new Rect(rx + slideX, ry, tw, th);
-                ApFill(new Rect(card.x - 1f, card.y - 1f, card.width + 2f, card.height + 2f), 15f,
-                    new Color(it.accent.r, it.accent.g, it.accent.b, 0.55f));
-                ApFill(card, 14f, WxFloat);
+                ApStrokeBox(card, 14f, WxFloat, new Color(it.accent.r, it.accent.g, it.accent.b, 0.55f));
 
                 // 左侧彩色指示条
                 ApFill(new Rect(card.x + 10f, card.y + 11f, 4f, th - 22f), 2f, it.accent);

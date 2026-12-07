@@ -1312,8 +1312,7 @@ namespace ParaAIChat
                 string k = FileKeyOf(c);
                 bool on = tsPartnerKeys.Contains(k);
                 Rect rr = new Rect(0f, y, cw, 42f);
-                ApFill(new Rect(rr.x - 1f, rr.y - 1f, rr.width + 2f, rr.height + 2f), 13f, WxLine);
-                ApFill(rr, 12f, WxFloat);
+                ApStrokeBox(rr, 12f, WxFloat, WxLine);
                 WxAvatarCircle(new Rect(10f, y + 6f, 30f, 30f), c, WxFloat);
                 GUI.Label(new Rect(48f, y, cw - 88f, 42f), NameOf(c), apBody);
                 ApiRadio(rr, on, WxFloat);
@@ -1367,8 +1366,7 @@ namespace ParaAIChat
                 {
                     TsSoup sp = tsCustomSoups[i];
                     Rect rr = new Rect(0f, y, cw, 50f);
-                    ApFill(new Rect(rr.x - 1f, rr.y - 1f, rr.width + 2f, rr.height + 2f), 13f, WxLine);
-                    ApFill(rr, 12f, WxFloat);
+                    ApStrokeBox(rr, 12f, WxFloat, WxLine);
                     GUI.Label(new Rect(12f, y + 7f, cw - 76f, 18f), sp.title, St(13, WxInk, TextAnchor.MiddleLeft, true));
                     GUI.Label(new Rect(cw - 66f, y + 8f, 54f, 16f), sp.style, St(9, new Color(0.14f, 0.72f, 0.56f, 1f), TextAnchor.MiddleRight, true));
                     GUI.Label(new Rect(12f, y + 27f, cw - 24f, 16f), WxClip(sp.surface, 22), apSub);
@@ -1389,8 +1387,7 @@ namespace ParaAIChat
             {
                 TsSoup sp = TsBuiltins[i];
                 Rect rr = new Rect(0f, y, cw, 50f);
-                ApFill(new Rect(rr.x - 1f, rr.y - 1f, rr.width + 2f, rr.height + 2f), 13f, WxLine);
-                ApFill(rr, 12f, WxFloat);
+                ApStrokeBox(rr, 12f, WxFloat, WxLine);
                 GUI.Label(new Rect(12f, y + 7f, cw - 76f, 18f), sp.title, St(13, WxInk, TextAnchor.MiddleLeft, true));
                 GUI.Label(new Rect(cw - 66f, y + 8f, 54f, 16f), sp.style, St(9, WxAcc, TextAnchor.MiddleRight, false));
                 GUI.Label(new Rect(12f, y + 27f, cw - 24f, 16f), WxClip(sp.surface, 22), apSub);

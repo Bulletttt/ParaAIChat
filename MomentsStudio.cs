@@ -1008,7 +1008,7 @@ namespace ParaAIChat
                         Transform btf = (bcv != null) ? bcv.transform : FindCharacterVisual(members[i]);
                         if (btf == null) continue;
                         if (fakeClone != null && btf == fakeClone.transform) continue;
-                        // 使用替身拍本人时，无论活人本尊在房间多远处都临时隐藏（防止出现“两个范承同框分身术”！）
+                        // 使用替身拍本人时，无论活人本尊在房间多远处都临时隐藏（防止出现本人同框分身术）
                         bool isActorLiveBody = (fakeClone != null && members[i] == c);
                         if (isActorLiveBody || Vector3.Distance(btf.position, spot.charPos) < 1.50f)
                         {

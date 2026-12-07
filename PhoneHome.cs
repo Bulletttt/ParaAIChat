@@ -210,8 +210,7 @@ namespace ParaAIChat
                 // 毛玻璃文件夹外框 + 内部 2×2 缩略小游戏图标预览
                 Color fBg = darkMode ? new Color(1f, 1f, 1f, 0.16f) : new Color(0.12f, 0.14f, 0.20f, 0.12f);
                 Color fRim = darkMode ? new Color(1f, 1f, 1f, 0.22f) : new Color(1f, 1f, 1f, 0.55f);
-                ApFill(new Rect(fDraw.x - 1f, fDraw.y - 1f, fDraw.width + 2f, fDraw.height + 2f), 15f, fRim);
-                ApFill(fDraw, 14f, fBg);
+                ApStrokeBox(fDraw, 14f, fBg, fRim);
                 float padM = fDraw.width * 0.14f;
                 float gapM = fDraw.width * 0.09f;
                 float miniS = (fDraw.width - padM * 2f - gapM) * 0.5f;
@@ -254,8 +253,7 @@ namespace ParaAIChat
             GUI.color = Color.white;
             if (modern && bgWallPhone == null)
             {
-                ApFill(new Rect(dock.x - 1f, dock.y - 1f, dock.width + 2f, dock.height + 2f), 25f, WxLine);
-                ApFill(dock, 24f, WxFloat);
+                ApStrokeBox(dock, 24f, WxFloat, WxLine);
             }
             else
             {
@@ -340,11 +338,10 @@ namespace ParaAIChat
             float fy = PanelRect.y + (H - fh) * 0.46f;
             Rect card = new Rect(fx, fy, fw, fh);
 
-            ApFill(new Rect(card.x - 1f, card.y - 1f, card.width + 2f, card.height + 2f), 25f,
-                new Color(1f, 1f, 1f, 0.24f));
-            ApFill(card, 24f, darkMode
+            ApStrokeBox(card, 24f, darkMode
                 ? new Color(0.14f, 0.15f, 0.20f, 0.96f)
-                : new Color(0.97f, 0.98f, 1.00f, 0.97f));
+                : new Color(0.97f, 0.98f, 1.00f, 0.97f),
+                new Color(1f, 1f, 1f, 0.24f));
 
             // 标题放在磨砂卡片内部顶部，绝不和背后主屏小组件文字撞车
             GUI.Label(new Rect(fx, fy + 14f, fw, 26f), "游戏",
@@ -470,8 +467,7 @@ namespace ParaAIChat
                 }
             }
 
-            ApFill(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), 19f, WxLine);
-            ApFill(r, 18f, WxFloat);
+            ApStrokeBox(r, 18f, WxFloat, WxLine);
 
             Rect avR = new Rect(r.x + 12f, r.y + (r.height - 40f) * 0.5f, 40f, 40f);
             if (pick != null)

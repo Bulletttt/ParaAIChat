@@ -1186,8 +1186,7 @@ namespace ParaAIChat
                     string k = FileKeyOf(c);
                     bool on = ucSelectedKeys.Contains(k);
                     Rect rr = new Rect(0f, y, cw, 46f);
-                    ApFill(new Rect(rr.x - 1f, rr.y - 1f, rr.width + 2f, rr.height + 2f), 13f, WxLine);
-                    ApFill(rr, 12f, WxFloat);
+                    ApStrokeBox(rr, 12f, WxFloat, WxLine);
                     WxAvatarCircle(new Rect(10f, y + 7f, 32f, 32f), c, WxFloat);
                     GUI.Label(new Rect(50f, y, cw - 90f, 46f), NameOf(c), apBody);
                     ApiRadio(rr, on, WxFloat);

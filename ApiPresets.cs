@@ -464,8 +464,7 @@ namespace ParaAIChat
         private void ApiActionCell(Rect r, string icon, string label, Action act)
         {
             ApiEnsureStyles();
-            ApFill(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), 13f, WxLine);
-            ApFill(r, 12f, WxFloat);
+            ApStrokeBox(r, 12f, WxFloat, WxLine);
             IcDraw(new Rect(r.center.x - 9f, r.y + 9f, 18f, 18f), icon, WxInk);
             GUI.Label(new Rect(r.x, r.y + 29f, r.width, 16f), label, apiCellTx);
             if (GUI.Button(r, GUIContent.none, GUIStyle.none) && act != null) act();
@@ -531,8 +530,7 @@ namespace ParaAIChat
         private void ApiPickRow(Rect r, string title, string sub, bool on, Action act)
         {
             ApiEnsureStyles();
-            ApFill(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), 13f, WxLine);
-            ApFill(r, 12f, WxFloat);
+            ApStrokeBox(r, 12f, WxFloat, WxLine);
             if (string.IsNullOrEmpty(sub))
                 GUI.Label(new Rect(r.x + 14f, r.y, r.width - 54f, r.height), title, apiPickTx);
             else

@@ -675,8 +675,7 @@ namespace ParaAIChat
             float sh = 204f;
             float sy = bottomY - sh - 8f;
             Rect box = new Rect(px, sy, pw, sh);
-            ApFill(new Rect(box.x - 1f, box.y - 1f, box.width + 2f, box.height + 2f), 15f, WxLine);
-            ApFill(box, 14f, WxFloat);
+            ApStrokeBox(box, 14f, WxFloat, WxLine);
 
             GUI.Label(new Rect(box.x + 14f, box.y + 10f, 130f, 20f), "发拼手气群红包", St(13, WxInk, TextAnchor.MiddleLeft, true));
             GUI.Label(new Rect(box.x + 136f, box.y + 10f, box.width - 172f, 20f),
@@ -762,8 +761,7 @@ namespace ParaAIChat
             float sh = 204f;
             float sy = bottomY - sh - 8f;
             Rect box = new Rect(px, sy, pw, sh);
-            ApFill(new Rect(box.x - 1f, box.y - 1f, box.width + 2f, box.height + 2f), 15f, WxLine);
-            ApFill(box, 14f, WxFloat);
+            ApStrokeBox(box, 14f, WxFloat, WxLine);
 
             GUI.Label(new Rect(box.x + 14f, box.y + 10f, 120f, 20f), "发微信红包", St(13, WxInk, TextAnchor.MiddleLeft, true));
             GUI.Label(new Rect(box.x + 130f, box.y + 10f, box.width - 166f, 20f),

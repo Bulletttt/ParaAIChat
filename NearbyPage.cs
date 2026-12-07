@@ -648,8 +648,7 @@ namespace ParaAIChat
 
             // 最右侧：提示词设置圆形按钮（26×26）
             Rect setR = new Rect(px + pw - btnH, btnY, btnH, btnH);
-            ApFill(new Rect(setR.x - 1f, setR.y - 1f, setR.width + 2f, setR.height + 2f), 14f, WxLine);
-            ApFill(setR, 13f, WxFloat);
+            ApStrokeBox(setR, 13f, WxFloat, WxLine);
             IcDraw(new Rect(setR.x + 6f, setR.y + 6f, 14f, 14f), "settings", WxInk);
             if (GUI.Button(setR, GUIContent.none, GUIStyle.none))
                 OpenNearbyPrompt(currentView);
@@ -664,8 +663,7 @@ namespace ParaAIChat
             Color modeBd = autoOn
                 ? new Color(WxAcc.r, WxAcc.g, WxAcc.b, 0.52f)
                 : WxLine;
-            ApFill(new Rect(modeR.x - 1f, modeR.y - 1f, modeR.width + 2f, modeR.height + 2f), 14f, modeBd);
-            ApFill(modeR, 13f, modeBg);
+            ApStrokeBox(modeR, 13f, modeBg, modeBd);
 
             float dotD = 6f;
             ApFill(new Rect(modeR.x + 10f, modeR.y + (btnH - dotD) * 0.5f, dotD, dotD), dotD * 0.5f,
@@ -744,8 +742,7 @@ namespace ParaAIChat
                     St(11, WxSub, TextAnchor.UpperCenter, true));
 
                 Rect scanR = new Rect(px + (pw - 116f) * 0.5f, cy + 148f, 116f, 32f);
-                ApFill(new Rect(scanR.x - 1f, scanR.y - 1f, scanR.width + 2f, scanR.height + 2f), 17f, WxLine);
-                ApFill(scanR, 16f, WxFloat);
+                ApStrokeBox(scanR, 16f, WxFloat, WxLine);
                 GUI.Label(scanR, "立即扫描附近", St(12, WxInk, TextAnchor.MiddleCenter, false));
                 if (GUI.Button(scanR, GUIContent.none, GUIStyle.none))
                 {
@@ -976,8 +973,7 @@ namespace ParaAIChat
             else
             {
                 Rect bar = new Rect(px, botY + 2f, pw, 44f);
-                ApFill(new Rect(bar.x - 1f, bar.y - 1f, bar.width + 2f, bar.height + 2f), 15f, WxLine);
-                ApFill(bar, 14f, WxFloat);
+                ApStrokeBox(bar, 14f, WxFloat, WxLine);
                 GUI.Label(new Rect(bar.x + 12f, bar.y, bar.width - 154f, bar.height),
                     "对话已结束 · 临时群解散", St(11, WxSub, TextAnchor.MiddleLeft, false));
 

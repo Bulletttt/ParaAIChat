@@ -29,7 +29,7 @@
 ## 快速安装
 
 1. **安装 BepInEx 5 (x64)**：将 [BepInEx 5.4.23.x win_x64](https://github.com/BepInEx/BepInEx/releases) 解压到《Paralives》游戏根目录，运行一次游戏到主菜单后退出。
-2. **安装本插件**：从 Releases 下载 `ParaAIChat-v0.7.0.zip`，解压后双击 `install.bat` 一键安装（或手动将压缩包内的 `BepInEx/` 合并到游戏根目录）。
+2. **安装本插件**：从 Releases 下载最新版 `ParaAIChat-v0.7.3.zip`，解压后双击 `install.bat` 一键安装（或手动将压缩包内的 `BepInEx/` 合并到游戏根目录）。
 3. **打开手机**：进入游戏存档后按 **`F7`** 打开手机（首次使用请前往 `设置 → AI 对话` 填入你自己的 API 地址、Key 与模型名）。
 
 ---
